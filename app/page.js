@@ -161,7 +161,59 @@ export default function HomePage() {
       addMilestone: (obj) => update((s) => ({ ...s, milestones: [{ ...obj, id: uid("ms") }, ...s.milestones] })),
 
       deleteMilestone: (id) => update((s) => ({ ...s, milestones: s.milestones.filter((m) => m.id !== id) })),
+      addOutcome: (text) =>
+        update((s) => {
+          const list = s.outcomes?.[date] || [];
+          if (list.length >= 3) return s;
+          return {
+            ...s,
+            outcomes: {
+              ...(s.outcomes || {}),
+              [date]: [...list, { id: uid("out"), text, done: false }],
+            },
+          };
+        }),
 
+      toggleOutcome: (id) =>
+        update((s) => {
+          const list = s.outcomes?.[date] || [];
+          return {
+            ...s,
+            outcomes: {
+              ...(s.outcomes || {}),
+              [date]: list.map((o) => (o.id === id ? { ...o, done: !o.done } : o)),
+            },
+          };
+        }),
+
+      deleteOutcome: (id) =>
+        update((s) => {
+          const list = s.outcomes?.[date] || [];
+          return {
+            ...s,
+            outcomes: {
+              ...(s.outcomes || {}),
+              [date]: list.filter((o) => o.id !== id),
+            },
+          };
+        }),
+
+      addQuickBuffer: () => {
+        const startMin = blocks.length ? toMin(blocks[blocks.length - 1].end) : toMin(state.settings.dayStart);
+        const len = Number(state.settings.bufferMins) || 30;
+        commit([
+          ...blocks,
+          {
+            id: uid("buffer"),
+            type: "buffer",
+            start: fromMin(startMin),
+            end: fromMin(Math.min(1439, startMin + len)),
+            title: "Buffer / flex time",
+            detail: "Absorbs overruns, unexpected messages, or mental fatigue.",
+            category: "",
+          },
+        ]);
+      },
       addDisruption: (obj) => {
         update((s) => ({ ...s, disruptions: [{ ...obj, id: uid("dis"), date }, ...s.disruptions] }));
         if (obj.action === "recover") {
