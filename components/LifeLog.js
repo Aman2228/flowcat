@@ -1,17 +1,5 @@
 "use client";
 
-// components/LifeLog.js
-//
-// A second, looser record that sits next to the structured Plan:
-//   1. A full timeline for one day — the plan's blocks (with their Done /
-//      Partial / Missed marks) plus whatever else got logged, in time order,
-//      with the untouched stretches called out instead of hidden.
-//   2. A free-form entry form for anything that isn't a study session — its
-//      own tag, not tied to the plan's sections, so literally anything can
-//      be recorded.
-//   3. A whole-history view: every day ever tracked, a streak, all-time
-//      hours per section, and a searchable list of everything logged, ever.
-
 import { useMemo, useState } from "react";
 import {
   buildTimeline,
@@ -31,8 +19,6 @@ function roundedNow() {
   const n = nowMin();
   return fromMin(Math.floor(n / 5) * 5);
 }
-
-// -- Add / edit form for one free-form entry ----------------------------------
 
 function LogForm({ initial, tagOptions, onSave, onCancel, onDelete }) {
   const [d, setD] = useState({
@@ -68,7 +54,7 @@ function LogForm({ initial, tagOptions, onSave, onCancel, onDelete }) {
         <Field label="What happened?" className="wide">
           <input
             value={d.title}
-            placeholder="e.g. Lost 40 min scrolling after the DILR set"
+            placeholder="e.g. Good walk, cleared my head"
             onChange={(e) => set("title", e.target.value)}
           />
         </Field>
@@ -127,12 +113,10 @@ function LogForm({ initial, tagOptions, onSave, onCancel, onDelete }) {
   );
 }
 
-// -- One row of the day's timeline --------------------------------------------
-
 function TimelineRow({ item, categories, timeFmt, editingId, onEdit, onClose, onSaveLog, onDeleteLog, onFillGap, tagOptions }) {
   if (item.kind === "gap") {
     const mins = item.end - item.start;
-    if (mins < 3) return null;
+    if (mins < 5) return null;
     return (
       <li className="timelineRow gap">
         <div className="timelineTime">
@@ -142,10 +126,10 @@ function TimelineRow({ item, categories, timeFmt, editingId, onEdit, onClose, on
           </span>
         </div>
         <div className="timelineBody">
-          <span className="muted">Not logged</span>
+          <span className="muted">Open / recharge time</span>
         </div>
         <button className="miniBtn" onClick={() => onFillGap(item.start, item.end)}>
-          Log what happened
+          + Note
         </button>
       </li>
     );
@@ -179,7 +163,6 @@ function TimelineRow({ item, categories, timeFmt, editingId, onEdit, onClose, on
     );
   }
 
-  // kind === "log"
   const l = item.ref;
   const editing = editingId === l.id;
   return (
@@ -226,8 +209,6 @@ function TimelineRow({ item, categories, timeFmt, editingId, onEdit, onClose, on
     </li>
   );
 }
-
-// -- Whole-history record ------------------------------------------------------
 
 function HistoryPanel({ state, onOpenDate }) {
   const { plans, logs, categories, settings } = state;
@@ -386,8 +367,6 @@ function HistoryPanel({ state, onOpenDate }) {
   );
 }
 
-// -- The whole tab -------------------------------------------------------------
-
 export default function LifeLog({ state, date, onDateChange, onGoToPlan, update }) {
   const { settings, categories, logTags } = state;
   const [showAdd, setShowAdd] = useState(false);
@@ -464,8 +443,8 @@ export default function LifeLog({ state, date, onDateChange, onGoToPlan, update 
           </div>
         </div>
         <p className="muted">
-          Everything from the plan for this day, plus {loggedCount} thing{loggedCount === 1 ? "" : "s"} you logged
-          yourself. Use “Log what happened” on any untracked stretch, or add something any time.
+          Your plan for this day plus {loggedCount} reflection{loggedCount === 1 ? "" : "s"} you added. Open stretches are
+          normal recharge time — only add a note if it helps you reflect.
           {examLeft >= 0 && ` ${examLeft} day${examLeft === 1 ? "" : "s"} to ${settings.examName}.`}
         </p>
 
@@ -478,7 +457,7 @@ export default function LifeLog({ state, date, onDateChange, onGoToPlan, update 
               setShowAdd((v) => !v);
             }}
           >
-            {showAdd ? "Close" : "Log something"}
+            {showAdd ? "Close" : "Add reflection"}
           </button>
           <button className="btn" onClick={onGoToPlan}>
             Open this day in Plan
@@ -499,7 +478,7 @@ export default function LifeLog({ state, date, onDateChange, onGoToPlan, update 
 
         {timeline.length === 0 ? (
           <p className="muted" style={{ marginTop: 12 }}>
-            Nothing for this day yet — the plan window in Settings may be empty, or the whole day is untouched.
+            Nothing for this day yet.
           </p>
         ) : (
           <ol className="timeline">
