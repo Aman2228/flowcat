@@ -186,6 +186,7 @@ function FeedbackForm({ block, onSave, onCancel }) {
 function BlockRow({
   block,
   categories,
+  settings,
   timeFmt,
   timeState,
   clash,
@@ -200,6 +201,7 @@ function BlockRow({
   const cat = block.type === "session" ? catInfo(categories, block.category) : null;
   const mins = blockMinutes(block);
   const fb = block.feedback;
+  const mismatch = energyMismatch(block, categories, settings);
 
   return (
     <li
@@ -220,8 +222,14 @@ function BlockRow({
         </div>
         <div className="blockMeta">
           {cat && <CatChip cat={cat} />}
+          {cat?.energy && <span className={`energyTag ${cat.energy}`}>{cat.energy}</span>}
           {block.status && <span className={`statusTag ${block.status}`}>{STATUS_LABEL[block.status]}</span>}
           {clash && <span className="clashTag">Overlaps another block</span>}
+          {mismatch && (
+            <span className="mismatchTag" title={mismatch}>
+              Low-energy window
+            </span>
+          )}
         </div>
         {block.detail && <p className="blockDetail">{block.detail}</p>}
         {fb && (fb.output || fb.nextStep || Number(fb.attempted) > 0) && (
@@ -722,7 +730,6 @@ function DisruptionPanel({ categories, H }) {
   );
 }
 
-// -- The whole day tab ---------------------------------------------------------
 // -- Top 1-3 Daily Outcomes ----------------------------------------------------
 
 function OutcomesPanel({ outcomes, H }) {
@@ -807,6 +814,9 @@ function DayHealthBar({ blocks, settings, onAddBuffer }) {
     </div>
   );
 }
+
+// -- The whole day tab ---------------------------------------------------------
+
 export default function DayView({
   date,
   state,
@@ -830,14 +840,12 @@ export default function DayView({
   const clashes = useMemo(() => findOverlaps(blocks), [blocks]);
   const dayTasks = useMemo(() => state.tasks.filter((t) => t.date === date), [state.tasks, date]);
 
-  // Close open editors when the day changes.
   useEffect(() => {
     setEditingId(null);
     setFeedbackId(null);
     setShowAdd(false);
   }, [date]);
 
-  // The timer's "Log this session" button asks us to open a note form.
   useEffect(() => {
     if (pendingFeedback && blocks.some((b) => b.id === pendingFeedback)) {
       setFeedbackId(pendingFeedback);
@@ -873,6 +881,8 @@ export default function DayView({
         />
       )}
 
+      <OutcomesPanel outcomes={state.outcomes?.[date] || []} H={H} />
+
       <div className="dayGrid">
         <div className="dayMain">
           <section className="panel planPanel">
@@ -890,6 +900,8 @@ export default function DayView({
                 setFeedbackId(null);
               }}
             />
+
+            <DayHealthBar blocks={blocks} settings={settings} onAddBuffer={H.addQuickBuffer} />
 
             {showAdd && (
               <BlockEditor
@@ -922,6 +934,7 @@ export default function DayView({
                       key={block.id}
                       block={block}
                       categories={categories}
+                      settings={settings}
                       timeFmt={settings.timeFormat}
                       timeState={timeState}
                       clash={clashes.has(block.id)}
