@@ -723,7 +723,90 @@ function DisruptionPanel({ categories, H }) {
 }
 
 // -- The whole day tab ---------------------------------------------------------
+// -- Top 1-3 Daily Outcomes ----------------------------------------------------
 
+function OutcomesPanel({ outcomes, H }) {
+  const [text, setText] = useState("");
+  const canAdd = outcomes.length < 3;
+
+  function submit(e) {
+    e.preventDefault();
+    if (!text.trim() || !canAdd) return;
+    H.addOutcome(text.trim());
+    setText("");
+  }
+
+  return (
+    <section className="panel outcomesPanel">
+      <div className="panelHead">
+        <h2>Today’s Top 3 Outcomes</h2>
+        <span className="muted small">
+          {outcomes.filter((o) => o.done).length}/{outcomes.length} done
+        </span>
+      </div>
+      <p className="muted small">
+        Pick the 1–3 things that actually move the needle today. Give these your peak hours first.
+      </p>
+
+      {outcomes.length > 0 && (
+        <ul className="outcomeList">
+          {outcomes.map((o) => (
+            <li key={o.id} className={`outcomeItem ${o.done ? "done" : ""}`}>
+              <label>
+                <input type="checkbox" checked={o.done} onChange={() => H.toggleOutcome(o.id)} />
+                <span>{o.text}</span>
+              </label>
+              <button className="miniBtn" onClick={() => H.deleteOutcome(o.id)}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {canAdd && (
+        <form className="outcomeForm" onSubmit={submit}>
+          <input
+            value={text}
+            placeholder={`Outcome ${outcomes.length + 1} of 3 (e.g. Master 2 DILR sets without hints)`}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button className="btn primary" type="submit" disabled={!text.trim()}>
+            Add
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+// -- Day Health Bar (Buffer % + Intentional Recharge) --------------------------
+
+function DayHealthBar({ blocks, settings, onAddBuffer }) {
+  const health = useMemo(() => dayHealthStats(blocks, settings), [blocks, settings]);
+
+  return (
+    <div className={`healthBar ${health.status}`}>
+      <div className="healthItem">
+        <strong>{health.breathingPct}% breathing room</strong>
+        <span>
+          {health.status === "tight"
+            ? "Schedule is tight (aim for 20–30% buffer/unscheduled)"
+            : `${fmtDur(health.breathingMins)} flex + open time`}
+        </span>
+      </div>
+      <div className="healthItem">
+        <strong>{fmtDur(health.restMins)} intentional rest</strong>
+        <span>Scheduled recharge</span>
+      </div>
+      {health.breathingPct < 20 && (
+        <button className="btn" onClick={onAddBuffer}>
+          + {settings.bufferMins || 30}m buffer
+        </button>
+      )}
+    </div>
+  );
+}
 export default function DayView({
   date,
   state,
