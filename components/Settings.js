@@ -16,7 +16,6 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
 
   const setSetting = (key, value) => update((s) => ({ ...s, settings: { ...s.settings, [key]: value } }));
 
-  // -- Sections ---------------------------------------------------------------
   const patchCategory = (id, patch) =>
     update((s) => ({ ...s, categories: s.categories.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
 
@@ -48,7 +47,6 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
     }));
   }
 
-  // -- Weekly routine -----------------------------------------------------------
   const patchEvent = (id, patch) =>
     update((s) => ({ ...s, events: s.events.map((e) => (e.id === id ? { ...e, ...patch } : e)) }));
 
@@ -70,7 +68,6 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
 
   const removeEvent = (id) => update((s) => ({ ...s, events: s.events.filter((e) => e.id !== id) }));
 
-  // -- Daily pattern -------------------------------------------------------------
   const setPattern = (day, list) => update((s) => ({ ...s, patterns: { ...s.patterns, [day]: list } }));
 
   function changeSlot(day, index, value) {
@@ -96,7 +93,6 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
     setMessage(`Copied ${DAY_FULL[copyFrom]}'s pattern to every day.`);
   }
 
-  // -- Backup ------------------------------------------------------------------
   function exportData() {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -199,6 +195,15 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
           </Field>
           <Field label="Low-energy ends">
             <input type="time" value={settings.lowEnd || "21:30"} onChange={(e) => setSetting("lowEnd", e.target.value)} />
+          </Field>
+          <Field label="Auto-sort by energy" className="wide">
+            <select
+              value={settings.autoSortEnergy !== false ? "on" : "off"}
+              onChange={(e) => setSetting("autoSortEnergy", e.target.value === "on")}
+            >
+              <option value="on">On — put Peak-focus sessions earliest, Low-energy last</option>
+              <option value="off">Off — follow my exact daily pattern order</option>
+            </select>
           </Field>
         </div>
       </section>
