@@ -8,8 +8,6 @@ import { CategorySelect, CatChip, Field, NumInput, catInfo } from "./ui";
 
 const STATUS_LABEL = { done: "Done", partial: "Partial", missed: "Missed" };
 
-// -- One block's editor (used for both "edit" and "add") -----------------------
-
 function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, onDuplicate, onShift }) {
   const [d, setD] = useState({
     type: "session",
@@ -120,14 +118,13 @@ function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, on
   );
 }
 
-// -- "How did it go?" form -----------------------------------------------------
-
 function FeedbackForm({ block, onSave, onCancel }) {
   const fb = block.feedback || {};
   const [d, setD] = useState({
     status: block.status || "done",
     output: fb.output || "",
     nextStep: fb.nextStep || "",
+    carryNextStep: false,
     energy: fb.energy || "medium",
     attempted: fb.attempted ?? "",
     correct: fb.correct ?? "",
@@ -165,9 +162,19 @@ function FeedbackForm({ block, onSave, onCancel }) {
             onChange={(e) => set("output", e.target.value)}
           />
         </Field>
-        <Field label="Next step" className="wide">
+        <Field label="Next step / Error log follow-up" className="wide">
           <input value={d.nextStep} placeholder="e.g. Redo the wrong ones tomorrow" onChange={(e) => set("nextStep", e.target.value)} />
         </Field>
+        {d.nextStep.trim() && (
+          <label className="wide" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={d.carryNextStep}
+              onChange={(e) => set("carryNextStep", e.target.checked)}
+            />
+            <span>Add this “Next step” as a task for tomorrow</span>
+          </label>
+        )}
       </div>
       <div className="btnRow">
         <button className="btn primary" onClick={() => onSave(d)}>
@@ -180,8 +187,6 @@ function FeedbackForm({ block, onSave, onCancel }) {
     </div>
   );
 }
-
-// -- One row of the plan -------------------------------------------------------
 
 function BlockRow({
   block,
@@ -307,9 +312,7 @@ function BlockRow({
   );
 }
 
-// -- "Right now" strip ---------------------------------------------------------
-
-function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer }) {
+function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer, onQuickShift }) {
   const current = blocks.find((b) => toMin(b.start) <= nowMinutes && nowMinutes < toMin(b.end));
   const next = blocks.find((b) => toMin(b.start) > nowMinutes);
   const cat = current && current.type === "session" ? catInfo(categories, current.category) : null;
@@ -327,17 +330,27 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer }) {
               {toMin(current.end) - nowMinutes} min left
             </div>
           </div>
-          <button className="btn primary" onClick={() => onTimer(current)}>
-            Start timer
-          </button>
+          <div className="btnRow" style={{ marginTop: 0 }}>
+            <button className="btn" onClick={() => onQuickShift(15)} title="Shift upcoming blocks by +15 min">
+              +15m shift
+            </button>
+            <button className="btn primary" onClick={() => onTimer(current)}>
+              Start timer
+            </button>
+          </div>
         </div>
       ) : (
         <div className="nowMain">
           <div>
             <div className="nowLabel">Right now</div>
             <div className="nowTitle">Nothing scheduled</div>
-            <div className="muted">Free time. Add a block below if you want to use it.</div>
+            <div className="muted">Free time. Recharge or add a block below if you want to use it.</div>
           </div>
+          {next && (
+            <button className="btn" onClick={() => onQuickShift(15)} title="Shift upcoming blocks by +15 min">
+              +15m shift
+            </button>
+          )}
         </div>
       )}
       {next && (
@@ -348,8 +361,6 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer }) {
     </section>
   );
 }
-
-// -- Plan toolbar (add / shift / undo / more) ----------------------------------
 
 function PlanToolbar({ draft, isToday, nowMinutes, dayStart, H, canUndo, onAdd, showAdd }) {
   const [shiftFrom, setShiftFrom] = useState("");
@@ -363,6 +374,9 @@ function PlanToolbar({ draft, isToday, nowMinutes, dayStart, H, canUndo, onAdd, 
       <div className="btnRow">
         <button className="btn primary" onClick={onAdd}>
           {showAdd ? "Close" : "Add a block"}
+        </button>
+        <button className="btn" onClick={H.lightDay} title="Trim remaining unlogged sessions to just the next 3">
+          Light day (3 left)
         </button>
         <button className="btn" onClick={H.undo} disabled={!canUndo}>
           Undo
@@ -421,8 +435,6 @@ function PlanToolbar({ draft, isToday, nowMinutes, dayStart, H, canUndo, onAdd, 
     </div>
   );
 }
-
-// -- Tasks ---------------------------------------------------------------------
 
 function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
   const [open, setOpen] = useState(false);
@@ -516,8 +528,6 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
     </section>
   );
 }
-
-// -- Goals with due dates ------------------------------------------------------
 
 function GoalsPanel({ milestones, blocks, draft, categories, H }) {
   const [open, setOpen] = useState(false);
@@ -643,8 +653,6 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
   );
 }
 
-// -- Something came up ---------------------------------------------------------
-
 function DisruptionPanel({ categories, H }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
@@ -652,7 +660,7 @@ function DisruptionPanel({ categories, H }) {
     minutes: 60,
     reason: DISRUPTION_REASONS[0],
     affected: categories[0]?.id || "",
-    action: "recover",
+    action: "drop",
     note: "",
   });
 
@@ -672,7 +680,7 @@ function DisruptionPanel({ categories, H }) {
         </button>
       </div>
       {!open && (
-        <p className="muted">Lost time? Log it and choose what happens to the missed study: make it up tomorrow, or let it go.</p>
+        <p className="muted">Life happens. Log it and protect tomorrow’s schedule instead of piling up study debt.</p>
       )}
       {open && (
         <div className="editor">
@@ -700,10 +708,10 @@ function DisruptionPanel({ categories, H }) {
             </Field>
             <Field label="What now?">
               <select value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
-                <option value="recover">Make it up tomorrow</option>
+                <option value="drop">Let it go (protect tomorrow)</option>
+                <option value="recover">Add 1 make-up session tomorrow</option>
                 <option value="reduce">Reduce (do a lighter version)</option>
                 <option value="replace">Replace with something else</option>
-                <option value="drop">Let it go</option>
               </select>
             </Field>
             <Field label="Note" className="wide">
@@ -712,8 +720,7 @@ function DisruptionPanel({ categories, H }) {
           </div>
           {form.action === "recover" && (
             <p className="muted small">
-              This adds a make-up task to tomorrow ({Math.max(1, Math.ceil(Number(form.minutes || 40) / 40))} session
-              {Math.ceil(Number(form.minutes || 40) / 40) > 1 ? "s" : ""}). You can edit or delete it afterwards.
+              Adds 1 make-up session to tomorrow (capped at 1 so one bad afternoon never snowballs).
             </p>
           )}
           <div className="btnRow">
@@ -729,8 +736,6 @@ function DisruptionPanel({ categories, H }) {
     </section>
   );
 }
-
-// -- Top 1-3 Daily Outcomes ----------------------------------------------------
 
 function OutcomesPanel({ outcomes, H }) {
   const [text, setText] = useState("");
@@ -787,8 +792,6 @@ function OutcomesPanel({ outcomes, H }) {
   );
 }
 
-// -- Day Health Bar (Buffer % + Intentional Recharge) --------------------------
-
 function DayHealthBar({ blocks, settings, onAddBuffer }) {
   const health = useMemo(() => dayHealthStats(blocks, settings), [blocks, settings]);
 
@@ -814,8 +817,6 @@ function DayHealthBar({ blocks, settings, onAddBuffer }) {
     </div>
   );
 }
-
-// -- The whole day tab ---------------------------------------------------------
 
 export default function DayView({
   date,
@@ -878,6 +879,7 @@ export default function DayView({
           timeFmt={settings.timeFormat}
           categories={categories}
           onTimer={startTimerFor}
+          onQuickShift={(delta) => H.shiftFrom(nowMinutes, delta)}
         />
       )}
 
