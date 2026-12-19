@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { EVENT_KINDS } from "../lib/data";
+import { ENERGY_LEVELS, EVENT_KINDS } from "../lib/data";
 import { WEEK_ORDER, DAY_FULL, uid, fmtHours, toMin, dateToStr } from "../lib/time";
 import { CategorySelect, Field, NumInput, catInfo } from "./ui";
 import SyncPanel from "./SyncPanel";
@@ -25,7 +25,14 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
       ...s,
       categories: [
         ...s.categories,
-        { id: uid("cat"), label: "New section", color: PALETTE[s.categories.length % PALETTE.length], target: 0, hint: "" },
+        {
+          id: uid("cat"),
+          label: "New section",
+          color: PALETTE[s.categories.length % PALETTE.length],
+          target: 0,
+          energy: "steady",
+          hint: "",
+        },
       ],
     }));
   }
@@ -155,7 +162,7 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
 
       <section className="panel">
         <h2>Day rhythm</h2>
-        <p className="muted">How the auto-planner packs sessions and breaks into the free gaps of a day.</p>
+        <p className="muted">How the auto-planner packs sessions, buffers, and energy windows into the free gaps of a day.</p>
         <div className="formGrid">
           <Field label="Planning starts">
             <input type="time" value={settings.dayStart} onChange={(e) => setSetting("dayStart", e.target.value)} />
@@ -175,8 +182,23 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
           <Field label="Long break (min)">
             <NumInput value={settings.longBreak} min={0} max={120} onChange={(v) => setSetting("longBreak", v)} />
           </Field>
-          <Field label="Long break after every … sessions">
+          <Field label="Long break / buffer after every … sessions">
             <NumInput value={settings.longEvery} min={1} max={10} onChange={(v) => setSetting("longEvery", v)} />
+          </Field>
+          <Field label="Buffer / flex block (min)">
+            <NumInput value={settings.bufferMins ?? 30} min={0} max={120} onChange={(v) => setSetting("bufferMins", v)} />
+          </Field>
+          <Field label="Peak focus starts">
+            <input type="time" value={settings.peakStart || "08:30"} onChange={(e) => setSetting("peakStart", e.target.value)} />
+          </Field>
+          <Field label="Peak focus ends">
+            <input type="time" value={settings.peakEnd || "12:30"} onChange={(e) => setSetting("peakEnd", e.target.value)} />
+          </Field>
+          <Field label="Low-energy starts">
+            <input type="time" value={settings.lowStart || "17:00"} onChange={(e) => setSetting("lowStart", e.target.value)} />
+          </Field>
+          <Field label="Low-energy ends">
+            <input type="time" value={settings.lowEnd || "21:30"} onChange={(e) => setSetting("lowEnd", e.target.value)} />
           </Field>
         </div>
       </section>
@@ -188,7 +210,7 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
             Add a section
           </button>
         </div>
-        <p className="muted">Rename them, recolour them, set hours per week, or add your own (GK, current affairs, anything).</p>
+        <p className="muted">Rename them, recolour them, set hours per week, or tag their energy demand.</p>
         <ul className="plainList">
           {categories.map((c) => (
             <li key={c.id} className="rowCard">
@@ -201,6 +223,15 @@ export default function Settings({ state, update, onReplace, onReset, sync }) {
                 </Field>
                 <Field label="Target (hours per week)">
                   <NumInput value={c.target} min={0} max={100} step={0.5} onChange={(v) => patchCategory(c.id, { target: v })} />
+                </Field>
+                <Field label="Energy demand">
+                  <select value={c.energy || "steady"} onChange={(e) => patchCategory(c.id, { energy: e.target.value })}>
+                    {ENERGY_LEVELS.map((en) => (
+                      <option key={en.id} value={en.id}>
+                        {en.label}
+                      </option>
+                    ))}
+                  </select>
                 </Field>
                 <Field label="Default note for its sessions" className="wide">
                   <input value={c.hint || ""} onChange={(e) => patchCategory(c.id, { hint: e.target.value })} />
