@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFlowStore } from "../lib/useFlowStore";
 import { generateDayBlocks, getBlocksForDate, regenerateKeepingLogged, shiftBlocks, sortBlocks } from "../lib/planner";
-import { addDays, daysUntil, fromMin, longDate, nowMin, shortDate, todayStr, toMin, uid, weekDates } from "../lib/time";
+import { addDays, daysUntil, fromMin, longDate, shortDate, todayStr, toMin, uid, weekDates } from "../lib/time";
 import DayView from "../components/DayView";
 import Progress from "../components/Progress";
 import LifeLog from "../components/LifeLog";
@@ -36,7 +36,7 @@ export default function HomePage() {
   const [now, setNow] = useState(null);
   const [pendingFeedback, setPendingFeedback] = useState(null);
   const [undoTick, setUndoTick] = useState(0);
-  const undoRef = useRef({}); // { [date]: blocks[][] }
+  const undoRef = useRef({});
 
   const timerApi = useTimer();
 
@@ -54,8 +54,6 @@ export default function HomePage() {
     if (!state || !date) return { blocks: [], draft: true };
     return getBlocksForDate(state, date);
   }, [state, date]);
-
-  // -- Undo -------------------------------------------------------------------
 
   function pushUndo(d, prevBlocks) {
     const stack = undoRef.current[d] || [];
@@ -85,8 +83,6 @@ export default function HomePage() {
     update((s) => ({ ...s, plans: { ...s.plans, [date]: { blocks: prev, updatedAt: Date.now() } } }));
   }
 
-  // -- Plan editing handlers, passed down to DayView as `H` -------------------
-
   const H = useMemo(
     () => ({
       setStatus: (id, status) => commit(blocks.map((b) => (b.id === id ? { ...b, status } : b))),
@@ -107,8 +103,27 @@ export default function HomePage() {
 
       shiftFrom: (fromMinute, delta) => commit(shiftBlocks(blocks, fromMinute, delta)),
 
-      saveFeedback: (id, draftFields) =>
-        commit(blocks.map((b) => (b.id === id ? { ...b, status: draftFields.status, feedback: draftFields } : b))),
+      saveFeedback: (id, draftFields) => {
+        const target = blocks.find((b) => b.id === id);
+        commit(blocks.map((b) => (b.id === id ? { ...b, status: draftFields.status, feedback: draftFields } : b)));
+        if (draftFields.carryNextStep && draftFields.nextStep?.trim() && target) {
+          const tomorrow = addDays(date, 1);
+          update((s) => ({
+            ...s,
+            tasks: [
+              {
+                id: uid("task"),
+                date: tomorrow,
+                category: target.category || s.categories[0]?.id || "",
+                title: `Follow-up: ${draftFields.nextStep.trim()}`,
+                priority: "important",
+                sessions: 1,
+              },
+              ...s.tasks,
+            ],
+          }));
+        }
+      },
 
       undo,
 
@@ -129,6 +144,20 @@ export default function HomePage() {
           milestones: state.milestones,
         });
         commit(regenerateKeepingLogged(blocks, fresh));
+      },
+
+      // Minimum Viable Day: keep logged sessions + meals/fixed/buffers, trim unlogged sessions to next 3
+      lightDay: () => {
+        let keptUnlogged = 0;
+        const trimmed = blocks.filter((b) => {
+          if (b.type !== "session" || b.status) return true;
+          if (keptUnlogged < 3) {
+            keptUnlogged += 1;
+            return true;
+          }
+          return false;
+        });
+        commit(trimmed);
       },
 
       clearDay: () => commit([]),
@@ -161,6 +190,7 @@ export default function HomePage() {
       addMilestone: (obj) => update((s) => ({ ...s, milestones: [{ ...obj, id: uid("ms") }, ...s.milestones] })),
 
       deleteMilestone: (id) => update((s) => ({ ...s, milestones: s.milestones.filter((m) => m.id !== id) })),
+
       addOutcome: (text) =>
         update((s) => {
           const list = s.outcomes?.[date] || [];
@@ -214,10 +244,11 @@ export default function HomePage() {
           },
         ]);
       },
+
       addDisruption: (obj) => {
         update((s) => ({ ...s, disruptions: [{ ...obj, id: uid("dis"), date }, ...s.disruptions] }));
         if (obj.action === "recover") {
-          const sessions = Math.max(1, Math.ceil(Number(obj.minutes || 40) / 40));
+          // Cap make-up rollover to 1 session max so one bad day never snowballs into tomorrow
           const tomorrow = addDays(date, 1);
           update((s) => ({
             ...s,
@@ -228,7 +259,7 @@ export default function HomePage() {
                 category: obj.affected,
                 title: `Make-up: ${obj.title}`,
                 priority: "important",
-                sessions,
+                sessions: 1,
               },
               ...s.tasks,
             ],
