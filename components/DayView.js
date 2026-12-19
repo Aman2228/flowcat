@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { BLOCK_TYPES, PRIORITIES, DISRUPTION_REASONS } from "../lib/data";
 import { fmtTime, fmtDur, toMin, fromMin, diffDays, todayStr, addDays, shortDate } from "../lib/time";
-import { blockMinutes, findOverlaps } from "../lib/planner";
+import { blockMinutes, dayHealthStats, energyMismatch, findOverlaps } from "../lib/planner";
 import { CategorySelect, CatChip, Field, NumInput, catInfo } from "./ui";
 
 const STATUS_LABEL = { done: "Done", partial: "Partial", missed: "Missed" };
