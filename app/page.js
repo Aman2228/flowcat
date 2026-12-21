@@ -34,6 +34,7 @@ export default function HomePage() {
   const [tab, setTab] = useState("day");
   const [date, setDate] = useState("");
   const [now, setNow] = useState(null);
+  const [focusMode, setFocusMode] = useState(false);
   const [pendingFeedback, setPendingFeedback] = useState(null);
   const [undoTick, setUndoTick] = useState(0);
   const undoRef = useRef({});
@@ -146,7 +147,6 @@ export default function HomePage() {
         commit(regenerateKeepingLogged(blocks, fresh));
       },
 
-      // Minimum Viable Day: keep logged sessions + meals/fixed/buffers, trim unlogged sessions to next 3
       lightDay: () => {
         let keptUnlogged = 0;
         const trimmed = blocks.filter((b) => {
@@ -248,7 +248,6 @@ export default function HomePage() {
       addDisruption: (obj) => {
         update((s) => ({ ...s, disruptions: [{ ...obj, id: uid("dis"), date }, ...s.disruptions] }));
         if (obj.action === "recover") {
-          // Cap make-up rollover to 1 session max so one bad day never snowballs into tomorrow
           const tomorrow = addDays(date, 1);
           update((s) => ({
             ...s,
@@ -280,6 +279,7 @@ export default function HomePage() {
   }
 
   const daysLeft = daysUntil(state.settings.examDate);
+  const showSyncBar = !sync.enabled || sync.status !== "synced";
 
   return (
     <main className="app">
@@ -306,64 +306,72 @@ export default function HomePage() {
         </div>
       </header>
 
-      <div className="syncBar">
-        <span className={`syncDot ${sync.enabled ? sync.status : "offline"}`} />
-        <span>{SYNC_LABEL[sync.enabled ? sync.status : "local"]}</span>
-        {(sync.status === "offline" || !sync.enabled) && (
-          <button className="linkBtn" onClick={() => setTab("settings")}>
-            Why? / Fix
-          </button>
-        )}
-      </div>
+      {showSyncBar && (
+        <div className="syncBar">
+          <span className={`syncDot ${sync.enabled ? sync.status : "offline"}`} />
+          <span>{SYNC_LABEL[sync.enabled ? sync.status : "local"]}</span>
+          {(sync.status === "offline" || !sync.enabled) && (
+            <button className="linkBtn" onClick={() => setTab("settings")}>
+              Why? / Fix
+            </button>
+          )}
+        </div>
+      )}
 
       {saveError && <p className="warnBanner">This browser's storage is full, so your latest change may not be saved. Try clearing old backups.</p>}
 
-      <nav className="tabs">
-        {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </nav>
+      {!focusMode && (
+        <nav className="tabs">
+          {TABS.map((t) => (
+            <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      )}
 
       {tab === "day" && (
         <div className="stack">
-          <div className="weekNav">
-            <div className="weekNavTop">
-              <button className="btn" onClick={() => setDate(addDays(date, -7))}>
-                ← Prev week
-              </button>
-              <span className="weekRange">
-                {shortDate(week[0].date)} – {shortDate(week[6].date)}
-              </span>
-              <button className="btn" onClick={() => setDate(addDays(date, 7))}>
-                Next week →
-              </button>
-              <input className="jumpDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-            </div>
-            <div className="dayTabs">
-              {week.map((w) => {
-                const stored = state.plans[w.date];
-                const doneCount = stored ? stored.blocks.filter((b) => b.status).length : 0;
-                return (
-                  <button
-                    key={w.date}
-                    className={`dayTab ${w.date === date ? "on" : ""} ${w.date === todayStr() ? "today" : ""}`}
-                    onClick={() => setDate(w.date)}
-                  >
-                    <strong>{w.dayName}</strong>
-                    <span>{w.label}</span>
-                    <span className="dayCount">{doneCount > 0 ? `${doneCount} logged` : ""}</span>
+          {!focusMode && (
+            <>
+              <div className="weekNav">
+                <div className="weekNavTop">
+                  <button className="btn" onClick={() => setDate(addDays(date, -7))}>
+                    ← Prev week
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                  <span className="weekRange">
+                    {shortDate(week[0].date)} – {shortDate(week[6].date)}
+                  </span>
+                  <button className="btn" onClick={() => setDate(addDays(date, 7))}>
+                    Next week →
+                  </button>
+                  <input className="jumpDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+                </div>
+                <div className="dayTabs">
+                  {week.map((w) => {
+                    const stored = state.plans[w.date];
+                    const doneCount = stored ? stored.blocks.filter((b) => b.status).length : 0;
+                    return (
+                      <button
+                        key={w.date}
+                        className={`dayTab ${w.date === date ? "on" : ""} ${w.date === todayStr() ? "today" : ""}`}
+                        onClick={() => setDate(w.date)}
+                      >
+                        <strong>{w.dayName}</strong>
+                        <span>{w.label}</span>
+                        <span className="dayCount">{doneCount > 0 ? `${doneCount} logged` : ""}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          <h1 className="dayHeading">
-            {longDate(date)}
-            {isToday && <span className="todayTag">Today</span>}
-          </h1>
+              <h1 className="dayHeading">
+                {longDate(date)}
+                {isToday && <span className="todayTag">Today</span>}
+              </h1>
+            </>
+          )}
 
           <DayView
             date={date}
@@ -372,6 +380,8 @@ export default function HomePage() {
             draft={draft}
             isToday={isToday}
             now={now}
+            focusMode={focusMode}
+            onToggleFocus={() => setFocusMode((v) => !v)}
             H={H}
             canUndo={canUndo}
             timerApi={timerApi}
