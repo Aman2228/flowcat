@@ -198,24 +198,22 @@ function QuickAddBar({
           type="button"
           className={`btn micBtn ${listening ? "listening" : ""}`}
           onClick={toggleVoice}
-          title={listening ? "Stop listening" : "Speak"}
         >
-          {listening ? "●" : "🎙️"}
+          {listening ? "● Stop" : "🎙️ Voice"}
         </button>
         <button
           type="button"
           className="btn"
           disabled={!input.trim() || aiBusy}
           onClick={runAiReplan}
-          title="Let AI re-plan today based on what you typed/spoke"
         >
-          {aiBusy ? "…" : "✨ AI"}
+          {aiBusy ? "Thinking…" : "✨ AI Re-plan"}
         </button>
         <button className="btn primary" type="submit" disabled={!parsed || aiBusy}>
           Add
         </button>
-        <button type="button" className="btn" onClick={onOpenFull} title="Open full form">
-          {showAdd ? "×" : "+"}
+        <button type="button" className="btn" onClick={onOpenFull}>
+          {showAdd ? "Close form" : "Full form"}
         </button>
       </form>
 
@@ -227,7 +225,6 @@ function QuickAddBar({
           </span>
           {previewCat ? <CatChip cat={previewCat} /> : <span className="muted">· {parsed.type}</span>}
           <span>· {parsed.title}</span>
-          <span className="muted">· or click ✨ AI to re-plan the whole day</span>
         </div>
       )}
       {statusMsg && <p className="muted small" style={{ marginTop: 6 }}>{statusMsg}</p>}
@@ -420,7 +417,7 @@ function FeedbackForm({ block, onSave, onCancel }) {
   );
 }
 
-// -- Calm, scannable block row (click to expand controls) ----------------------
+// -- Clean block row: stays visible when done, clear always-known buttons ------
 
 function BlockRow({
   block,
@@ -429,11 +426,9 @@ function BlockRow({
   timeFmt,
   timeState,
   clash,
-  expanded,
   editing,
   giving,
   H,
-  onToggleExpand,
   onEdit,
   onFeedback,
   onClose,
@@ -444,30 +439,18 @@ function BlockRow({
   const fb = block.feedback;
   const mismatch = energyMismatch(block, categories, settings);
 
-  function nudgeDuration(delta) {
-    const nextEnd = Math.max(toMin(block.start) + 5, Math.min(1439, toMin(block.end) + delta));
-    H.saveBlock(block.id, { end: fromMin(nextEnd) });
-  }
-
-  // Render non-study blocks (breaks, buffers, meals) as quiet lightweight dividers
+  // Render non-study blocks (breaks, buffers, meals) as quiet dividers with clear Edit button
   if (block.type !== "session" && !editing) {
     return (
       <li className={`tlItem dividerItem ${block.type} ${timeState}`}>
         <div className={`tlNode slimNode ${block.type}`} />
-        <div className="blockDivider" onClick={() => onEdit(block.id)} title="Click to edit">
+        <div className="blockDivider">
           <span className="dividerTime">{fmtTime(block.start, timeFmt)}</span>
           <span className="dividerTitle">
             {block.title} · {fmtDur(mins)}
           </span>
-          <button
-            className="miniBtn hoverReveal"
-            onClick={(e) => {
-              e.stopPropagation();
-              H.deleteBlock(block.id);
-            }}
-            title="Remove"
-          >
-            ×
+          <button className="miniBtn" onClick={() => onEdit(block.id)}>
+            Edit
           </button>
         </div>
       </li>
@@ -480,7 +463,7 @@ function BlockRow({
     <li className={`tlItem ${timeState}`} style={cat ? { "--cat": cat.color } : undefined}>
       <div className={`tlNode ${block.type} ${timeState} ${block.status || ""}`} />
       <div className={`calmBlock ${timeState} ${block.status || ""} ${clash ? "clash" : ""}`}>
-        <div className="calmRow" onClick={() => onToggleExpand(block.id)}>
+        <div className="calmRowVisible">
           <div className="calmTime">
             <strong>{fmtTime(block.start, timeFmt)}</strong>
             <span>{fmtDur(mins)}</span>
@@ -491,9 +474,6 @@ function BlockRow({
               <span className="catDot" style={{ background: cat?.color || "var(--ink-2)" }} />
               <span className={`calmTitle ${isDone ? "done" : ""}`}>{block.title}</span>
               {timeState === "current" && <span className="nowTag">Now</span>}
-              {block.status && block.status !== "done" && (
-                <span className={`statusTag ${block.status}`}>{STATUS_LABEL[block.status]}</span>
-              )}
               {clash && <span className="clashTag">Overlaps</span>}
               {mismatch && (
                 <span className="mismatchTag" title={mismatch}>
@@ -504,49 +484,32 @@ function BlockRow({
             {fb?.output && <p className="calmSub">{fb.output}</p>}
           </div>
 
-          <button
-            type="button"
-            className={`doneCircle ${isDone ? "checked" : ""}`}
-            aria-label={isDone ? "Mark not done" : "Mark done"}
-            onClick={(e) => {
-              e.stopPropagation();
-              H.setStatus(block.id, isDone ? undefined : "done");
-            }}
-          >
-            {isDone ? "✓" : ""}
-          </button>
-        </div>
-
-        {expanded && !editing && !giving && (
-          <div className="calmDrawer">
-            <div className="btnRow" style={{ marginTop: 0 }}>
+          <div className="blockActions">
+            <div className="segmented" role="group" aria-label="Log this session">
+              {["done", "partial", "missed"].map((s) => (
+                <button
+                  key={s}
+                  aria-pressed={block.status === s}
+                  className={block.status === s ? `on ${s}` : ""}
+                  onClick={() => H.setStatus(block.id, block.status === s ? undefined : s)}
+                >
+                  {STATUS_LABEL[s]}
+                </button>
+              ))}
+            </div>
+            <div className="miniRow">
               <button className="miniBtn" onClick={() => onTimer(block)}>
                 Timer
-              </button>
-              <button className="miniBtn" onClick={() => H.setStatus(block.id, "partial")}>
-                Partial
-              </button>
-              <button className="miniBtn" onClick={() => H.setStatus(block.id, "missed")}>
-                Missed
               </button>
               <button className="miniBtn" onClick={() => onFeedback(block.id)}>
                 Note
               </button>
-              <button className="miniBtn" onClick={() => nudgeDuration(-10)}>
-                −10m
-              </button>
-              <button className="miniBtn" onClick={() => nudgeDuration(10)}>
-                +10m
-              </button>
               <button className="miniBtn" onClick={() => onEdit(block.id)}>
                 Edit
               </button>
-              <button className="miniBtn" onClick={() => H.deleteBlock(block.id)}>
-                Delete
-              </button>
             </div>
           </div>
-        )}
+        </div>
 
         {editing && (
           <BlockEditor
@@ -774,7 +737,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
                       </button>
                     )}
                     <button className="miniBtn" onClick={() => H.deleteTask(task.id)}>
-                      ×
+                      Delete
                     </button>
                   </div>
                 </li>
@@ -876,7 +839,7 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
                       </button>
                     )}
                     <button className="miniBtn" onClick={() => H.deleteMilestone(m.id)}>
-                      ×
+                      Delete
                     </button>
                   </div>
                 </li>
@@ -967,7 +930,7 @@ function OutcomesPanel({ outcomes, H }) {
                 <span>{o.text}</span>
               </label>
               <button className="miniBtn" onClick={() => H.deleteOutcome(o.id)}>
-                ×
+                Remove
               </button>
             </li>
           ))}
@@ -1007,22 +970,18 @@ export default function DayView({
   children,
 }) {
   const { categories, settings } = state;
-  const [expandedId, setExpandedId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [feedbackId, setFeedbackId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [showEarlier, setShowEarlier] = useState(false);
 
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const clashes = useMemo(() => findOverlaps(blocks), [blocks]);
   const dayTasks = useMemo(() => state.tasks.filter((t) => t.date === date), [state.tasks, date]);
 
   useEffect(() => {
-    setExpandedId(null);
     setEditingId(null);
     setFeedbackId(null);
     setShowAdd(false);
-    setShowEarlier(false);
   }, [date]);
 
   useEffect(() => {
@@ -1047,20 +1006,6 @@ export default function DayView({
   }
 
   const lastEndMin = blocks.length ? toMin(blocks[blocks.length - 1].end) : toMin(settings.dayStart);
-
-  const { earlierBlocks, activeBlocks } = useMemo(() => {
-    if (!isToday) return { earlierBlocks: [], activeBlocks: blocks };
-    const earlier = [];
-    const active = [];
-    blocks.forEach((b) => {
-      const isPast = nowMinutes >= toMin(b.end);
-      if (isPast || b.status === "done") earlier.push(b);
-      else active.push(b);
-    });
-    return { earlierBlocks: earlier, activeBlocks: active };
-  }, [blocks, isToday, nowMinutes]);
-
-  const visibleBlocks = showEarlier ? blocks : activeBlocks;
 
   return (
     <div className="dayLayout">
@@ -1128,21 +1073,13 @@ export default function DayView({
                 />
               )}
 
-              {earlierBlocks.length > 0 && (
-                <button className="earlierToggle" onClick={() => setShowEarlier((v) => !v)}>
-                  {showEarlier ? `Hide earlier (${earlierBlocks.length})` : `Show earlier & done (${earlierBlocks.length})`}
-                </button>
-              )}
-
-              {visibleBlocks.length === 0 ? (
+              {blocks.length === 0 ? (
                 <p className="emptyPlan">
-                  {earlierBlocks.length > 0
-                    ? "Everything scheduled for today is done. Rest up."
-                    : "Nothing planned yet. Type, speak, or use More → Rebuild from template."}
+                  Nothing planned yet. Type, speak, or use More → Rebuild from template.
                 </p>
               ) : (
                 <ol className="planTimeline">
-                  {visibleBlocks.map((block) => {
+                  {blocks.map((block) => {
                     let timeState = "day";
                     if (isToday) {
                       if (nowMinutes >= toMin(block.end)) timeState = "past";
@@ -1158,11 +1095,9 @@ export default function DayView({
                         timeFmt={settings.timeFormat}
                         timeState={timeState}
                         clash={clashes.has(block.id)}
-                        expanded={expandedId === block.id}
                         editing={editingId === block.id}
                         giving={feedbackId === block.id}
                         H={H}
-                        onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
                         onEdit={(id) => {
                           setEditingId(id);
                           setFeedbackId(null);
