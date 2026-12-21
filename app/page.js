@@ -22,11 +22,11 @@ const TABS = [
 const UNDO_LIMIT = 20;
 
 const SYNC_LABEL = {
-  local: "Not syncing: no Supabase keys in this build. Data stays on this device only.",
-  idle: "Connecting…",
-  syncing: "Saving…",
-  synced: "Synced across devices",
-  offline: "Offline. Changes are kept here and retried automatically.",
+  local: "Local-only mode (no Supabase keys in this build).",
+  idle: "Connecting to Supabase…",
+  syncing: "Syncing…",
+  synced: "Synced",
+  offline: "Offline — saved on this device, will retry automatically.",
 };
 
 export default function HomePage() {
@@ -309,10 +309,24 @@ export default function HomePage() {
       {showSyncBar && (
         <div className="syncBar">
           <span className={`syncDot ${sync.enabled ? sync.status : "offline"}`} />
-          <span>{SYNC_LABEL[sync.enabled ? sync.status : "local"]}</span>
+          <div className="syncText">
+            <span>{SYNC_LABEL[sync.enabled ? sync.status : "local"]}</span>
+            {sync.status === "offline" && sync.error?.message && (
+              <span className="syncReason">
+                {" "}
+                Reason: {sync.error.message}
+                {sync.error.hint ? ` — ${sync.error.hint}` : ""}
+              </span>
+            )}
+          </div>
+          {sync.enabled && sync.status === "offline" && (
+            <button className="miniBtn" onClick={sync.retry}>
+              Retry
+            </button>
+          )}
           {(sync.status === "offline" || !sync.enabled) && (
             <button className="linkBtn" onClick={() => setTab("settings")}>
-              Why? / Fix
+              Diagnostics
             </button>
           )}
         </div>
