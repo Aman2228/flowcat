@@ -1563,3 +1563,178 @@ textarea {
 .focusStack {
   max-width: 520px;
 }
+
+/* -- Islamic-Inspired Emerald, Ivory & Gold Theme ------------------------- */
+
+:root {
+  --bg: #f5f2e9;
+  --surface: #fffdf7;
+  --surface-2: #efeadd;
+  --ink: #102a22;
+  --ink-2: #4b655c;
+  --line: #ded7c5;
+  --hl: #d4a747;
+  --hl-ink: #241a03;
+  --btn-bg: #0f5e48;
+  --btn-ink: #fffdf7;
+  --focus: #0f5e48;
+  --danger: #a63434;
+  --ok: #1b7354;
+  --warn: #b37317;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1814;
+    --surface: #11241e;
+    --surface-2: #173028;
+    --ink: #f2eee3;
+    --ink-2: #98b2a8;
+    --line: #234238;
+    --hl: #dfb451;
+    --hl-ink: #1e1602;
+    --btn-bg: #dfb451;
+    --btn-ink: #161102;
+    --focus: #dfb451;
+    --danger: #f08080;
+    --ok: #5bc79b;
+    --warn: #e9b260;
+  }
+}
+
+.topbar {
+  border-bottom: 2px solid color-mix(in srgb, var(--hl) 45%, var(--line));
+  margin-bottom: 12px;
+}
+
+.logo {
+  color: var(--btn-bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  .logo {
+    color: var(--hl);
+  }
+}
+
+/* -- Quick-Add & One-Tap Presets ------------------------------------------ */
+
+.quickAddWrap {
+  margin-bottom: 10px;
+}
+
+.presetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.presetChip {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--cat, var(--btn-bg));
+  background: var(--surface-2);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.presetChip:hover {
+  border-color: var(--hl);
+  background: var(--surface);
+}
+
+.presetChip.bufferChip {
+  border-left-color: var(--ok);
+}
+
+.presetChip.restChip {
+  border-left-color: var(--hl);
+}
+
+/* -- Vertical Timeline Rail & Gap Inserts --------------------------------- */
+
+.planTimeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 18px;
+  border-left: 2px solid color-mix(in srgb, var(--hl) 40%, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tlGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tlItem {
+  position: relative;
+}
+
+.tlNode {
+  position: absolute;
+  left: -24px;
+  top: 16px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2px solid var(--cat, var(--ink-2));
+}
+
+.tlNode.current {
+  background: var(--hl);
+  border-color: var(--btn-bg);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--hl) 30%, transparent);
+}
+
+.tlNode.done {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.tlNode.slimNode {
+  top: 9px;
+  width: 6px;
+  height: 6px;
+  left: -22px;
+  border-color: var(--line);
+}
+
+.clickableTitle {
+  cursor: pointer;
+}
+
+.clickableTitle:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--hl);
+  text-underline-offset: 3px;
+}
+
+.tlGapRow {
+  list-style: none;
+  margin: 2px 0;
+}
+
+.tlGapBtn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--hl) 50%, var(--line));
+  border-radius: 10px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.tlGapBtn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+  border-color: var(--hl);
+}
