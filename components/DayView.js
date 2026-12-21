@@ -78,10 +78,26 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   };
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// -- Quick-Add + Direct Gemini Voice + AI Preview ------------------------------
+
 function QuickAddBar({
   blocks,
   categories,
   settings,
+  nowMinutes,
   defaultStartMin,
   defaultDur,
   timeFmt,
@@ -91,11 +107,15 @@ function QuickAddBar({
   showAdd,
 }) {
   const [input, setInput] = useState("");
-  const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState("");
+  const [aiPreview, setAiPreview] = useState(null); // { blocks, summary, transcript }
+  const [hintMsg, setHintMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const recRef = useRef(null);
+
+  const inputRef = useRef(null);
+  const recorderRef = useRef(null);
+  const chunksRef = useRef([]);
 
   const parsed = useMemo(
     () => parseQuickInput(input, categories, defaultStartMin, defaultDur),
@@ -108,24 +128,27 @@ function QuickAddBar({
     onQuickAdd(parsed);
     setInput("");
     setErrorMsg("");
-    setStatusMsg("");
+    setHintMsg("");
   }
 
-  async function runAiReplan() {
-    if (!input.trim() || aiBusy) return;
+  async function requestAiReplan({ instruction = "", audioBase64 = null, audioMimeType = null }) {
     setAiBusy(true);
     setErrorMsg("");
-    setStatusMsg("");
+    setHintMsg("");
+    setAiPreview(null);
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "replan",
-          instruction: input.trim(),
+          instruction,
+          audioBase64,
+          audioMimeType,
           blocks,
           categories,
           settings,
+          currentTime: fromMin(nowMinutes),
         }),
       });
       const data = await res.json();
@@ -137,9 +160,12 @@ function QuickAddBar({
         id: b.id || uid(b.type || "session"),
         category: b.type === "session" ? b.category || categories[0]?.id || "" : "",
       }));
-      onReplaceBlocks(cleaned);
-      setInput("");
-      setStatusMsg(data.summary || "Schedule updated (Undo is available).");
+
+      setAiPreview({
+        blocks: cleaned,
+        summary: data.summary || "Proposed schedule update ready.",
+        transcript: data.transcript || "",
+      });
     } catch (e) {
       setErrorMsg(e.message);
     } finally {
@@ -147,37 +173,76 @@ function QuickAddBar({
     }
   }
 
-  function toggleVoice() {
-    if (typeof window === "undefined") return;
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setErrorMsg("Voice input isn't supported in this browser (try Chrome or Edge).");
+  function handleAiClick() {
+    if (aiBusy) return;
+    if (!input.trim()) {
+      setHintMsg("Type what changed (e.g. “Woke up late, push Quant to 5pm”) or tap 🎙️ Voice, then click ✨ AI Re-plan.");
+      inputRef.current?.focus();
       return;
     }
-    if (listening && recRef.current) {
-      recRef.current.stop();
-      setListening(false);
+    requestAiReplan({ instruction: input.trim() });
+  }
+
+  async function toggleVoice() {
+    if (aiBusy) return;
+
+    if (recording && recorderRef.current) {
+      recorderRef.current.stop();
+      setRecording(false);
       return;
     }
+
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg("Microphone recording is not available in this browser.");
+      return;
+    }
+
     setErrorMsg("");
-    const rec = new SpeechRec();
-    rec.lang = "en-IN";
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    rec.onstart = () => setListening(true);
-    rec.onresult = (ev) => {
-      const transcript = Array.from(ev.results)
-        .map((r) => r[0].transcript)
-        .join(" ");
-      setInput(transcript);
-    };
-    rec.onerror = (ev) => {
-      setListening(false);
-      if (ev.error !== "no-speech") setErrorMsg(`Mic error: ${ev.error}`);
-    };
-    rec.onend = () => setListening(false);
-    recRef.current = rec;
-    rec.start();
+    setHintMsg("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : MediaRecorder.isTypeSupported("audio/mp4")
+        ? "audio/mp4"
+        : "";
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      chunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size < 200) {
+          setErrorMsg("Recording was too short. Try holding for a couple of seconds.");
+          return;
+        }
+        const audioBase64 = await blobToBase64(blob);
+        requestAiReplan({ audioBase64, audioMimeType: blob.type || "audio/webm" });
+      };
+
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch (e) {
+      setRecording(false);
+      setErrorMsg(
+        e.name === "NotAllowedError"
+          ? "Microphone permission was denied. Allow mic access in your browser bar."
+          : `Could not start microphone: ${e.message}`
+      );
+    }
+  }
+
+  function applyPreview() {
+    if (!aiPreview) return;
+    onReplaceBlocks(aiPreview.blocks);
+    setAiPreview(null);
+    setInput("");
+    setHintMsg("Schedule updated. Use Undo if you want to revert.");
   }
 
   const previewCat = parsed?.type === "session" ? catInfo(categories, parsed.category) : null;
@@ -186,30 +251,30 @@ function QuickAddBar({
     <div className="quickAddWrap">
       <form className="quickAdd" onSubmit={submit}>
         <input
+          ref={inputRef}
           value={input}
           placeholder={
-            listening
-              ? "Listening… speak a block or how to re-plan today"
+            recording
+              ? "Recording voice… tap ● Stop when done"
               : "Type or speak: “3pm 45m QA” or “Woke up late, make today light”"
           }
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            if (hintMsg) setHintMsg("");
+          }}
         />
         <button
           type="button"
-          className={`btn micBtn ${listening ? "listening" : ""}`}
+          className={`btn micBtn ${recording ? "listening" : ""}`}
           onClick={toggleVoice}
+          disabled={aiBusy}
         >
-          {listening ? "● Stop" : "🎙️ Voice"}
+          {recording ? "● Stop" : "🎙️ Voice"}
         </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!input.trim() || aiBusy}
-          onClick={runAiReplan}
-        >
+        <button type="button" className="btn" onClick={handleAiClick} disabled={aiBusy || recording}>
           {aiBusy ? "Thinking…" : "✨ AI Re-plan"}
         </button>
-        <button className="btn primary" type="submit" disabled={!parsed || aiBusy}>
+        <button className="btn primary" type="submit" disabled={!parsed || aiBusy || recording}>
           Add
         </button>
         <button type="button" className="btn" onClick={onOpenFull}>
@@ -217,17 +282,55 @@ function QuickAddBar({
         </button>
       </form>
 
-      {parsed && !aiBusy && (
+      {parsed && !aiBusy && !aiPreview && (
         <div className="quickPreview">
           <span>
-            Add → <strong>{fmtTime(parsed.start, timeFmt)}</strong>–{fmtTime(parsed.end, timeFmt)} (
+            Quick add → <strong>{fmtTime(parsed.start, timeFmt)}</strong>–{fmtTime(parsed.end, timeFmt)} (
             {fmtDur(blockMinutes(parsed))})
           </span>
           {previewCat ? <CatChip cat={previewCat} /> : <span className="muted">· {parsed.type}</span>}
           <span>· {parsed.title}</span>
         </div>
       )}
-      {statusMsg && <p className="muted small" style={{ marginTop: 6 }}>{statusMsg}</p>}
+
+      {aiPreview && (
+        <div className="aiPreviewCard">
+          <div className="aiPreviewHead">
+            <strong>✨ AI Proposal</strong>
+            <div className="btnRow" style={{ marginTop: 0 }}>
+              <button type="button" className="btn primary" onClick={applyPreview}>
+                Apply changes
+              </button>
+              <button type="button" className="btn" onClick={() => setAiPreview(null)}>
+                Discard
+              </button>
+            </div>
+          </div>
+          {aiPreview.transcript && (
+            <p className="muted small">
+              Heard: “{aiPreview.transcript}”
+            </p>
+          )}
+          <p className="aiSummary">{aiPreview.summary}</p>
+          <ul className="aiPreviewList">
+            {aiPreview.blocks.map((b) => (
+              <li key={b.id}>
+                <span>
+                  {fmtTime(b.start, timeFmt)}–{fmtTime(b.end, timeFmt)}
+                </span>
+                <strong>{b.title}</strong>
+                {b.status && <span className={`statusTag ${b.status}`}>{b.status}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {hintMsg && (
+        <p className="muted small" style={{ marginTop: 6 }}>
+          {hintMsg}
+        </p>
+      )}
       {errorMsg && <p className="errorText small">{errorMsg}</p>}
     </div>
   );
@@ -244,6 +347,7 @@ function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, on
     status: "",
     ...initial,
   });
+  const [customShift, setCustomShift] = useState("");
   const [error, setError] = useState("");
   const set = (key, value) => setD((prev) => ({ ...prev, [key]: value }));
 
@@ -260,6 +364,7 @@ function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, on
   }
 
   function shift(delta) {
+    if (!delta) return;
     onShift(delta);
     setD((prev) => ({
       ...prev,
@@ -340,11 +445,36 @@ function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, on
       {mode === "edit" && (
         <div className="shiftRow">
           <span className="muted small">Shift this & later:</span>
-          {[-15, -5, 5, 15].map((n) => (
+          {[-30, -15, 15, 30, 60].map((n) => (
             <button key={n} type="button" className="chipBtn" onClick={() => shift(n)}>
               {n > 0 ? `+${n}` : `−${Math.abs(n)}`}m
             </button>
           ))}
+          <input
+            type="number"
+            className="customShiftInput"
+            placeholder="± min"
+            value={customShift}
+            onChange={(e) => setCustomShift(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && Number(customShift)) {
+                e.preventDefault();
+                shift(Number(customShift));
+                setCustomShift("");
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="chipBtn"
+            disabled={!Number(customShift)}
+            onClick={() => {
+              shift(Number(customShift));
+              setCustomShift("");
+            }}
+          >
+            Go
+          </button>
         </div>
       )}
     </div>
@@ -417,18 +547,18 @@ function FeedbackForm({ block, onSave, onCancel }) {
   );
 }
 
-// -- Clean block row: stays visible when done, clear always-known buttons ------
-
 function BlockRow({
   block,
   categories,
   settings,
   timeFmt,
   timeState,
+  isToday,
   clash,
   editing,
   giving,
   H,
+  onStartNow,
   onEdit,
   onFeedback,
   onClose,
@@ -439,7 +569,6 @@ function BlockRow({
   const fb = block.feedback;
   const mismatch = energyMismatch(block, categories, settings);
 
-  // Render non-study blocks (breaks, buffers, meals) as quiet dividers with clear Edit button
   if (block.type !== "session" && !editing) {
     return (
       <li className={`tlItem dividerItem ${block.type} ${timeState}`}>
@@ -498,6 +627,11 @@ function BlockRow({
               ))}
             </div>
             <div className="miniRow">
+              {isToday && timeState === "upcoming" && !block.status && (
+                <button className="miniBtn" onClick={() => onStartNow(block)} title="Pull this block to right now">
+                  Start now
+                </button>
+              )}
               <button className="miniBtn" onClick={() => onTimer(block)}>
                 Timer
               </button>
@@ -549,9 +683,18 @@ function BlockRow({
 }
 
 function NowStrip({ blocks, nowMinutes, timeFmt, categories, focusMode, onToggleFocus, onTimer, onQuickShift }) {
+  const [customMins, setCustomMins] = useState("");
   const current = blocks.find((b) => toMin(b.start) <= nowMinutes && nowMinutes < toMin(b.end));
   const next = blocks.find((b) => toMin(b.start) > nowMinutes);
   const cat = current && current.type === "session" ? catInfo(categories, current.category) : null;
+
+  function applyCustom(e) {
+    e.preventDefault();
+    const n = Number(customMins);
+    if (!n) return;
+    onQuickShift(n);
+    setCustomMins("");
+  }
 
   return (
     <section className="nowStrip" style={cat ? { "--cat": cat.color } : undefined}>
@@ -569,11 +712,6 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, focusMode, onToggle
           <button className="btn" onClick={onToggleFocus}>
             {focusMode ? "Exit focus" : "Focus mode"}
           </button>
-          {(current || next) && (
-            <button className="btn" onClick={() => onQuickShift(15)} title="Shift upcoming blocks by +15 min">
-              +15m shift
-            </button>
-          )}
           {current && (
             <button className="btn primary" onClick={() => onTimer(current)}>
               Start timer
@@ -581,6 +719,31 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, focusMode, onToggle
           )}
         </div>
       </div>
+
+      {(current || next) && (
+        <div className="nowShiftBar">
+          <span className="muted small">Shift rest of day:</span>
+          {[-15, 15, 30, 60].map((m) => (
+            <button key={m} type="button" className="chipBtn" onClick={() => onQuickShift(m)}>
+              {m > 0 ? (m === 60 ? "+1h" : `+${m}m`) : `−${Math.abs(m)}m`}
+            </button>
+          ))}
+          <form className="customShiftForm" onSubmit={applyCustom}>
+            <input
+              type="number"
+              className="customShiftInput"
+              placeholder="± min"
+              aria-label="Custom shift minutes"
+              value={customMins}
+              onChange={(e) => setCustomMins(e.target.value)}
+            />
+            <button type="submit" className="chipBtn" disabled={!Number(customMins)}>
+              Shift
+            </button>
+          </form>
+        </div>
+      )}
+
       {next && (
         <div className="nowNext">
           Next: {fmtTime(next.start, timeFmt)} · {next.title}
@@ -612,7 +775,7 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
             <summary className="btn">More</summary>
             <div className="moreBody">
               <div className="moreGroup">
-                <strong>Running early or late?</strong>
+                <strong>Shift from a specific time</strong>
                 <div className="inlineFields">
                   <Field label="From">
                     <input type="time" value={fromValue} onChange={(e) => setShiftFrom(e.target.value)} />
@@ -1005,6 +1168,33 @@ export default function DayView({
     });
   }
 
+  // Pull an upcoming block to right now and nudge any overlapping unlogged blocks after it
+  function handleStartNow(target) {
+    const dur = blockMinutes(target) || settings.sessionMins || 40;
+    const newStart = nowMinutes;
+    const newEnd = Math.min(1439, newStart + dur);
+
+    let cursor = newEnd;
+    const updated = blocks.map((b) => {
+      if (b.id === target.id) {
+        return { ...b, start: fromMin(newStart), end: fromMin(newEnd) };
+      }
+      if (b.status || b.type === "meal" || b.type === "fixed") return b;
+      const s = toMin(b.start);
+      const e = toMin(b.end);
+      if (e > newStart && s < cursor) {
+        const len = Math.max(5, e - s);
+        const shiftedStart = cursor;
+        const shiftedEnd = Math.min(1439, shiftedStart + len);
+        cursor = shiftedEnd;
+        return { ...b, start: fromMin(shiftedStart), end: fromMin(shiftedEnd) };
+      }
+      return b;
+    });
+
+    H.replaceBlocks(updated);
+  }
+
   const lastEndMin = blocks.length ? toMin(blocks[blocks.length - 1].end) : toMin(settings.dayStart);
 
   return (
@@ -1034,6 +1224,7 @@ export default function DayView({
                 blocks={blocks}
                 categories={categories}
                 settings={settings}
+                nowMinutes={nowMinutes}
                 defaultStartMin={lastEndMin}
                 defaultDur={settings.sessionMins || 40}
                 timeFmt={settings.timeFormat}
@@ -1094,10 +1285,12 @@ export default function DayView({
                         settings={settings}
                         timeFmt={settings.timeFormat}
                         timeState={timeState}
+                        isToday={isToday}
                         clash={clashes.has(block.id)}
                         editing={editingId === block.id}
                         giving={feedbackId === block.id}
                         H={H}
+                        onStartNow={handleStartNow}
                         onEdit={(id) => {
                           setEditingId(id);
                           setFeedbackId(null);
