@@ -2,18 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BLOCK_TYPES, PRIORITIES, DISRUPTION_REASONS } from "../lib/data";
-import { fmtTime, fmtDur, toMin, fromMin, diffDays, todayStr, addDays, shortDate } from "../lib/time";
+import { fmtTime, fmtDur, toMin, fromMin, diffDays, todayStr, addDays, shortDate, uid } from "../lib/time";
 import { blockMinutes, dayHealthStats, energyMismatch, findOverlaps } from "../lib/planner";
 import { CategorySelect, CatChip, Field, NumInput, catInfo } from "./ui";
 
 const STATUS_LABEL = { done: "Done", partial: "Partial", missed: "Missed" };
 const DUR_PRESETS = [15, 25, 40, 60, 90];
 
-// -- Natural-language & Voice parser -------------------------------------------
-// Understands typed or spoken phrases like:
-//   "at 3pm for 45 minutes QA percentages"
-//   "half an hour break"
-//   "16:30 1 hour DILR sets"
 function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   let text = raw.trim();
   if (!text) return null;
@@ -21,13 +16,11 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   let startMin = defaultStartMin;
   let durMin = defaultDur;
 
-  // Handle spoken "half an hour" / "half hour"
   if (/\bhalf\s+(an\s+)?hour\b/i.test(text)) {
     durMin = 30;
     text = text.replace(/\b(for\s+)?half\s+(an\s+)?hour\b/i, "").trim();
   }
 
-  // Match time: "at 3pm", "3:30 pm", "16:30", "9am"
   const timeMatch = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
   if (timeMatch && (timeMatch[2] !== undefined || timeMatch[3] !== undefined)) {
     let h = parseInt(timeMatch[1], 10);
@@ -41,7 +34,6 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
     }
   }
 
-  // Match duration: "for 45 minutes", "45m", "1.5 hours", "2 hrs"
   const durMatch = text.match(/\b(?:for\s+)?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/i);
   if (durMatch) {
     const val = parseFloat(durMatch[1]);
@@ -50,7 +42,6 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
     text = text.replace(durMatch[0], "").trim();
   }
 
-  // Strip leading filler words from voice dictation
   text = text.replace(/^(add|schedule|plan|do|study|for|at)\s+/i, "").trim();
 
   const lower = text.toLowerCase();
@@ -87,10 +78,23 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   };
 }
 
-function QuickAddBar({ categories, defaultStartMin, defaultDur, timeFmt, onQuickAdd, onOpenFull, showAdd }) {
+function QuickAddBar({
+  blocks,
+  categories,
+  settings,
+  defaultStartMin,
+  defaultDur,
+  timeFmt,
+  onQuickAdd,
+  onReplaceBlocks,
+  onOpenFull,
+  showAdd,
+}) {
   const [input, setInput] = useState("");
   const [listening, setListening] = useState(false);
-  const [voiceError, setVoiceError] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
   const recRef = useRef(null);
 
   const parsed = useMemo(
@@ -103,29 +107,63 @@ function QuickAddBar({ categories, defaultStartMin, defaultDur, timeFmt, onQuick
     if (!parsed) return;
     onQuickAdd(parsed);
     setInput("");
-    setVoiceError("");
+    setErrorMsg("");
+    setStatusMsg("");
+  }
+
+  async function runAiReplan() {
+    if (!input.trim() || aiBusy) return;
+    setAiBusy(true);
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      const res = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "replan",
+          instruction: input.trim(),
+          blocks,
+          categories,
+          settings,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI re-plan failed");
+      if (!Array.isArray(data.blocks)) throw new Error("AI returned an invalid schedule");
+
+      const cleaned = data.blocks.map((b) => ({
+        ...b,
+        id: b.id || uid(b.type || "session"),
+        category: b.type === "session" ? b.category || categories[0]?.id || "" : "",
+      }));
+      onReplaceBlocks(cleaned);
+      setInput("");
+      setStatusMsg(data.summary || "Schedule updated (Undo is available).");
+    } catch (e) {
+      setErrorMsg(e.message);
+    } finally {
+      setAiBusy(false);
+    }
   }
 
   function toggleVoice() {
     if (typeof window === "undefined") return;
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      setVoiceError("Voice input isn't supported in this browser (try Chrome or Edge).");
+      setErrorMsg("Voice input isn't supported in this browser (try Chrome or Edge).");
       return;
     }
-
     if (listening && recRef.current) {
       recRef.current.stop();
       setListening(false);
       return;
     }
-
-    setVoiceError("");
+    setErrorMsg("");
     const rec = new SpeechRec();
     rec.lang = "en-IN";
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-
     rec.onstart = () => setListening(true);
     rec.onresult = (ev) => {
       const transcript = Array.from(ev.results)
@@ -135,10 +173,9 @@ function QuickAddBar({ categories, defaultStartMin, defaultDur, timeFmt, onQuick
     };
     rec.onerror = (ev) => {
       setListening(false);
-      if (ev.error !== "no-speech") setVoiceError(`Mic error: ${ev.error}`);
+      if (ev.error !== "no-speech") setErrorMsg(`Mic error: ${ev.error}`);
     };
     rec.onend = () => setListening(false);
-
     recRef.current = rec;
     rec.start();
   }
@@ -150,37 +187,51 @@ function QuickAddBar({ categories, defaultStartMin, defaultDur, timeFmt, onQuick
       <form className="quickAdd" onSubmit={submit}>
         <input
           value={input}
-          placeholder={listening ? "Listening… speak time, duration & topic" : "Type or speak: “3pm 45m QA Percentages” + Enter"}
+          placeholder={
+            listening
+              ? "Listening… speak a block or how to re-plan today"
+              : "Type or speak: “3pm 45m QA” or “Woke up late, make today light”"
+          }
           onChange={(e) => setInput(e.target.value)}
         />
         <button
           type="button"
           className={`btn micBtn ${listening ? "listening" : ""}`}
           onClick={toggleVoice}
-          title={listening ? "Stop listening" : "Speak to add a block"}
-          aria-label={listening ? "Stop voice input" : "Start voice input"}
+          title={listening ? "Stop listening" : "Speak"}
         >
-          {listening ? "● Stop" : "🎙️"}
+          {listening ? "●" : "🎙️"}
         </button>
-        <button className="btn primary" type="submit" disabled={!parsed}>
+        <button
+          type="button"
+          className="btn"
+          disabled={!input.trim() || aiBusy}
+          onClick={runAiReplan}
+          title="Let AI re-plan today based on what you typed/spoke"
+        >
+          {aiBusy ? "…" : "✨ AI"}
+        </button>
+        <button className="btn primary" type="submit" disabled={!parsed || aiBusy}>
           Add
         </button>
         <button type="button" className="btn" onClick={onOpenFull} title="Open full form">
-          {showAdd ? "Close" : "+"}
+          {showAdd ? "×" : "+"}
         </button>
       </form>
 
-      {parsed && (
+      {parsed && !aiBusy && (
         <div className="quickPreview">
           <span>
-            → <strong>{fmtTime(parsed.start, timeFmt)}</strong>–{fmtTime(parsed.end, timeFmt)} (
+            Add → <strong>{fmtTime(parsed.start, timeFmt)}</strong>–{fmtTime(parsed.end, timeFmt)} (
             {fmtDur(blockMinutes(parsed))})
           </span>
           {previewCat ? <CatChip cat={previewCat} /> : <span className="muted">· {parsed.type}</span>}
           <span>· {parsed.title}</span>
+          <span className="muted">· or click ✨ AI to re-plan the whole day</span>
         </div>
       )}
-      {voiceError && <p className="errorText small">{voiceError}</p>}
+      {statusMsg && <p className="muted small" style={{ marginTop: 6 }}>{statusMsg}</p>}
+      {errorMsg && <p className="errorText small">{errorMsg}</p>}
     </div>
   );
 }
@@ -369,6 +420,8 @@ function FeedbackForm({ block, onSave, onCancel }) {
   );
 }
 
+// -- Calm, scannable block row (click to expand controls) ----------------------
+
 function BlockRow({
   block,
   categories,
@@ -376,9 +429,11 @@ function BlockRow({
   timeFmt,
   timeState,
   clash,
+  expanded,
   editing,
   giving,
   H,
+  onToggleExpand,
   onEdit,
   onFeedback,
   onClose,
@@ -394,106 +449,104 @@ function BlockRow({
     H.saveBlock(block.id, { end: fromMin(nextEnd) });
   }
 
-  if (block.type === "break" && mins <= 10 && !editing) {
+  // Render non-study blocks (breaks, buffers, meals) as quiet lightweight dividers
+  if (block.type !== "session" && !editing) {
     return (
-      <li className={`tlItem slimItem ${timeState}`}>
-        <div className="tlNode slimNode" />
-        <div className="block break slim">
-          <span className="slimText">
-            {fmtTime(block.start, timeFmt)} · {block.title} ({mins}m)
+      <li className={`tlItem dividerItem ${block.type} ${timeState}`}>
+        <div className={`tlNode slimNode ${block.type}`} />
+        <div className="blockDivider" onClick={() => onEdit(block.id)} title="Click to edit">
+          <span className="dividerTime">{fmtTime(block.start, timeFmt)}</span>
+          <span className="dividerTitle">
+            {block.title} · {fmtDur(mins)}
           </span>
-          <div className="miniRow hoverReveal">
-            <button className="miniBtn" onClick={() => onEdit(block.id)}>
-              Edit
-            </button>
-            <button className="miniBtn" onClick={() => H.deleteBlock(block.id)} title="Remove">
-              ×
-            </button>
-          </div>
+          <button
+            className="miniBtn hoverReveal"
+            onClick={(e) => {
+              e.stopPropagation();
+              H.deleteBlock(block.id);
+            }}
+            title="Remove"
+          >
+            ×
+          </button>
         </div>
       </li>
     );
   }
 
-  const customDetail = block.detail && block.detail !== cat?.hint ? block.detail : "";
+  const isDone = block.status === "done";
 
   return (
     <li className={`tlItem ${timeState}`} style={cat ? { "--cat": cat.color } : undefined}>
       <div className={`tlNode ${block.type} ${timeState} ${block.status || ""}`} />
-      <div className={`block ${block.type} ${timeState} ${block.status || ""} ${clash ? "clash" : ""}`}>
-        <div className="blockTime">
-          <strong>{fmtTime(block.start, timeFmt)}</strong>
-          <span>
-            {fmtTime(block.end, timeFmt)} · {fmtDur(mins)}
-          </span>
-        </div>
-
-        <div className="blockBody">
-          <div className="blockTitle">
-            <span className="titleText clickableTitle" onClick={() => onEdit(block.id)} title="Click to edit">
-              {block.title}
-            </span>
-            {timeState === "current" && <span className="nowTag">Now</span>}
+      <div className={`calmBlock ${timeState} ${block.status || ""} ${clash ? "clash" : ""}`}>
+        <div className="calmRow" onClick={() => onToggleExpand(block.id)}>
+          <div className="calmTime">
+            <strong>{fmtTime(block.start, timeFmt)}</strong>
+            <span>{fmtDur(mins)}</span>
           </div>
-          <div className="blockMeta">
-            {cat && <CatChip cat={cat} />}
-            {cat?.energy && <span className={`energyTag ${cat.energy}`}>{cat.energy}</span>}
-            {block.status && <span className={`statusTag ${block.status}`}>{STATUS_LABEL[block.status]}</span>}
-            {clash && <span className="clashTag">Overlaps</span>}
-            {mismatch && (
-              <span className="mismatchTag" title={mismatch}>
-                Low-energy window
-              </span>
-            )}
-          </div>
-          {customDetail && <p className="blockDetail">{customDetail}</p>}
-          {fb && (fb.output || fb.nextStep || Number(fb.attempted) > 0) && (
-            <p className="blockFeedback">
-              {fb.output}
-              {Number(fb.attempted) > 0 && ` · ${fb.correct || 0}/${fb.attempted} correct`}
-              {fb.nextStep && ` · Next: ${fb.nextStep}`}
-            </p>
-          )}
-        </div>
 
-        <div className="blockActions">
-          {block.type === "session" && (
-            <div className="segmented" role="group" aria-label="Log this session">
-              {["done", "partial", "missed"].map((s) => (
-                <button
-                  key={s}
-                  aria-pressed={block.status === s}
-                  className={block.status === s ? `on ${s}` : ""}
-                  onClick={() => H.setStatus(block.id, s)}
-                >
-                  {STATUS_LABEL[s]}
-                </button>
-              ))}
+          <div className="calmMain">
+            <div className="calmTitleLine">
+              <span className="catDot" style={{ background: cat?.color || "var(--ink-2)" }} />
+              <span className={`calmTitle ${isDone ? "done" : ""}`}>{block.title}</span>
+              {timeState === "current" && <span className="nowTag">Now</span>}
+              {block.status && block.status !== "done" && (
+                <span className={`statusTag ${block.status}`}>{STATUS_LABEL[block.status]}</span>
+              )}
+              {clash && <span className="clashTag">Overlaps</span>}
+              {mismatch && (
+                <span className="mismatchTag" title={mismatch}>
+                  Low energy
+                </span>
+              )}
             </div>
-          )}
-          <div className="miniRow hoverReveal">
-            <button className="miniBtn" onClick={() => nudgeDuration(-10)} title="Shorten 10m">
-              −10m
-            </button>
-            <button className="miniBtn" onClick={() => nudgeDuration(10)} title="Extend 10m">
-              +10m
-            </button>
-            <button className="miniBtn" onClick={() => onTimer(block)}>
-              Timer
-            </button>
-            {block.type === "session" && (
+            {fb?.output && <p className="calmSub">{fb.output}</p>}
+          </div>
+
+          <button
+            type="button"
+            className={`doneCircle ${isDone ? "checked" : ""}`}
+            aria-label={isDone ? "Mark not done" : "Mark done"}
+            onClick={(e) => {
+              e.stopPropagation();
+              H.setStatus(block.id, isDone ? undefined : "done");
+            }}
+          >
+            {isDone ? "✓" : ""}
+          </button>
+        </div>
+
+        {expanded && !editing && !giving && (
+          <div className="calmDrawer">
+            <div className="btnRow" style={{ marginTop: 0 }}>
+              <button className="miniBtn" onClick={() => onTimer(block)}>
+                Timer
+              </button>
+              <button className="miniBtn" onClick={() => H.setStatus(block.id, "partial")}>
+                Partial
+              </button>
+              <button className="miniBtn" onClick={() => H.setStatus(block.id, "missed")}>
+                Missed
+              </button>
               <button className="miniBtn" onClick={() => onFeedback(block.id)}>
                 Note
               </button>
-            )}
-            <button className="miniBtn" onClick={() => onEdit(block.id)}>
-              Edit
-            </button>
-            <button className="miniBtn" onClick={() => H.deleteBlock(block.id)} title="Delete">
-              ×
-            </button>
+              <button className="miniBtn" onClick={() => nudgeDuration(-10)}>
+                −10m
+              </button>
+              <button className="miniBtn" onClick={() => nudgeDuration(10)}>
+                +10m
+              </button>
+              <button className="miniBtn" onClick={() => onEdit(block.id)}>
+                Edit
+              </button>
+              <button className="miniBtn" onClick={() => H.deleteBlock(block.id)}>
+                Delete
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {editing && (
           <BlockEditor
@@ -597,7 +650,6 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
             <div className="moreBody">
               <div className="moreGroup">
                 <strong>Running early or late?</strong>
-                <p className="muted">Move every block that starts at or after a time.</p>
                 <div className="inlineFields">
                   <Field label="From">
                     <input type="time" value={fromValue} onChange={(e) => setShiftFrom(e.target.value)} />
@@ -610,7 +662,6 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
                   </button>
                 </div>
               </div>
-
               <div className="moreGroup">
                 <strong>Copy this day's plan</strong>
                 <div className="inlineFields">
@@ -622,7 +673,6 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
                   </button>
                 </div>
               </div>
-
               <div className="moreGroup">
                 <strong>Start over</strong>
                 <div className="btnRow">
@@ -667,13 +717,12 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
   return (
     <details className="panel sideAccordion" open={tasks.length > 0}>
       <summary className="accordionHead">
-        <h2>Tasks for this day {tasks.length > 0 ? `(${tasks.length})` : ""}</h2>
+        <h2>Tasks {tasks.length > 0 ? `(${tasks.length})` : ""}</h2>
       </summary>
       <div className="accordionBody">
         <button className="linkBtn" onClick={() => setOpen((v) => !v)}>
           {open ? "Close" : "+ Add task"}
         </button>
-
         {open && (
           <div className="editor">
             <div className="formGrid">
@@ -681,11 +730,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
                 <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
               </Field>
               <Field label="Task">
-                <input
-                  value={form.title}
-                  placeholder="e.g. Percentages: 30 timed questions"
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                />
+                <input value={form.title} placeholder="e.g. Percentages: 30 timed Qs" onChange={(e) => setForm({ ...form, title: e.target.value })} />
               </Field>
               <Field label="Priority">
                 <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
@@ -696,13 +741,13 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
                   ))}
                 </select>
               </Field>
-              <Field label="Sessions needed">
+              <Field label="Sessions">
                 <NumInput value={form.sessions} min={1} max={12} onChange={(v) => setForm({ ...form, sessions: v })} />
               </Field>
             </div>
             <div className="btnRow">
               <button className="btn primary" onClick={save}>
-                Save task
+                Save
               </button>
               <button className="btn" onClick={() => setOpen(false)}>
                 Cancel
@@ -710,12 +755,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
             </div>
           </div>
         )}
-
-        {tasks.length === 0 ? (
-          <p className="muted small" style={{ marginTop: 6 }}>
-            No extra tasks.
-          </p>
-        ) : (
+        {tasks.length > 0 && (
           <ul className="plainList">
             {tasks.map((task) => {
               const placed = blocks.some((b) => b.taskId === task.id);
@@ -770,13 +810,12 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
   return (
     <details className="panel sideAccordion">
       <summary className="accordionHead">
-        <h2>Goals & deadlines {sorted.length > 0 ? `(${sorted.length})` : ""}</h2>
+        <h2>Goals {sorted.length > 0 ? `(${sorted.length})` : ""}</h2>
       </summary>
       <div className="accordionBody">
         <button className="linkBtn" onClick={() => setOpen((v) => !v)}>
           {open ? "Close" : "+ Add goal"}
         </button>
-
         {open && (
           <div className="editor">
             <div className="formGrid">
@@ -784,34 +823,18 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
                 <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
               </Field>
               <Field label="Goal">
-                <input
-                  value={form.title}
-                  placeholder="e.g. Finish Arithmetic revision"
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                />
+                <input value={form.title} placeholder="e.g. Finish Arithmetic" onChange={(e) => setForm({ ...form, title: e.target.value })} />
               </Field>
               <Field label="Due date">
                 <input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
               </Field>
-              <Field label="Sessions needed">
+              <Field label="Sessions">
                 <NumInput value={form.sessions} min={1} max={60} onChange={(v) => setForm({ ...form, sessions: v })} />
-              </Field>
-              <Field label="Priority">
-                <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
-                  {PRIORITIES.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Notes" className="wide">
-                <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
               </Field>
             </div>
             <div className="btnRow">
               <button className="btn primary" onClick={save}>
-                Save goal
+                Save
               </button>
               <button className="btn" onClick={() => setOpen(false)}>
                 Cancel
@@ -819,12 +842,7 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
             </div>
           </div>
         )}
-
-        {sorted.length === 0 ? (
-          <p className="muted small" style={{ marginTop: 6 }}>
-            Add mock dates or chapter deadlines here.
-          </p>
-        ) : (
+        {sorted.length > 0 && (
           <ul className="plainList">
             {sorted.map((m) => {
               const left = diffDays(todayStr(), m.dueDate);
@@ -837,7 +855,7 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
                     <span className="muted">
                       {catInfo(categories, m.category).label} · due {shortDate(m.dueDate)}{" "}
                       <span className={`dueTag ${tone}`}>
-                        {left < 0 ? "overdue" : left === 0 ? "today" : left === 1 ? "tomorrow" : `in ${left} days`}
+                        {left < 0 ? "overdue" : left === 0 ? "today" : left === 1 ? "tomorrow" : `in ${left}d`}
                       </span>
                     </span>
                   </div>
@@ -850,7 +868,7 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
                             id: `ms-${m.id}`,
                             category: m.category,
                             title: `Goal: ${m.title}`,
-                            detail: `Due ${m.dueDate}.${m.notes ? " " + m.notes : ""}`,
+                            detail: `Due ${m.dueDate}.`,
                           })
                         }
                       >
@@ -896,32 +914,16 @@ function DisruptionPanel({ categories, H }) {
         <div className="editor" style={{ marginTop: 8 }}>
           <div className="formGrid">
             <Field label="What happened?" className="wide">
-              <input
-                value={form.title}
-                placeholder="e.g. Relatives visited"
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-              />
+              <input value={form.title} placeholder="e.g. Relatives visited" onChange={(e) => setForm({ ...form, title: e.target.value })} />
             </Field>
             <Field label="Time lost (min)">
               <NumInput value={form.minutes} min={0} max={1440} onChange={(v) => setForm({ ...form, minutes: v })} />
-            </Field>
-            <Field label="Reason">
-              <input list="reasonList" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} />
-              <datalist id="reasonList">
-                {DISRUPTION_REASONS.map((r) => (
-                  <option key={r} value={r} />
-                ))}
-              </datalist>
-            </Field>
-            <Field label="Section">
-              <CategorySelect categories={categories} value={form.affected} onChange={(v) => setForm({ ...form, affected: v })} />
             </Field>
             <Field label="What now?">
               <select value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
                 <option value="drop">Let it go (protect tomorrow)</option>
                 <option value="recover">Add 1 make-up session tomorrow</option>
-                <option value="reduce">Reduce (lighter version)</option>
-                <option value="replace">Replace</option>
+                <option value="reduce">Reduce</option>
               </select>
             </Field>
           </div>
@@ -1005,6 +1007,7 @@ export default function DayView({
   children,
 }) {
   const { categories, settings } = state;
+  const [expandedId, setExpandedId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [feedbackId, setFeedbackId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -1015,6 +1018,7 @@ export default function DayView({
   const dayTasks = useMemo(() => state.tasks.filter((t) => t.date === date), [state.tasks, date]);
 
   useEffect(() => {
+    setExpandedId(null);
     setEditingId(null);
     setFeedbackId(null);
     setShowAdd(false);
@@ -1082,11 +1086,14 @@ export default function DayView({
           <div className="dayMain">
             <section className="panel planPanel">
               <QuickAddBar
+                blocks={blocks}
                 categories={categories}
+                settings={settings}
                 defaultStartMin={lastEndMin}
                 defaultDur={settings.sessionMins || 40}
                 timeFmt={settings.timeFormat}
                 onQuickAdd={H.addBlock}
+                onReplaceBlocks={H.replaceBlocks}
                 showAdd={showAdd}
                 onOpenFull={() => {
                   setShowAdd((v) => !v);
@@ -1130,8 +1137,8 @@ export default function DayView({
               {visibleBlocks.length === 0 ? (
                 <p className="emptyPlan">
                   {earlierBlocks.length > 0
-                    ? "Everything scheduled for today is done. Rest up or speak/type a block above."
-                    : "Nothing planned for this day. Type or speak above, or use More → Rebuild from template."}
+                    ? "Everything scheduled for today is done. Rest up."
+                    : "Nothing planned yet. Type, speak, or use More → Rebuild from template."}
                 </p>
               ) : (
                 <ol className="planTimeline">
@@ -1151,9 +1158,11 @@ export default function DayView({
                         timeFmt={settings.timeFormat}
                         timeState={timeState}
                         clash={clashes.has(block.id)}
+                        expanded={expandedId === block.id}
                         editing={editingId === block.id}
                         giving={feedbackId === block.id}
                         H={H}
+                        onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
                         onEdit={(id) => {
                           setEditingId(id);
                           setFeedbackId(null);
