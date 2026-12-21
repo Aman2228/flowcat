@@ -1874,3 +1874,24 @@ textarea {
   gap: 6px;
   font-size: 14px;
 }
+/* -- Always-visible clean block layout ------------------------------------ */
+
+.calmRowVisible {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 14px;
+}
+
+.calmBlock.done {
+  opacity: 0.78;
+  border-left: 3px solid var(--ok);
+}
+
+@media (max-width: 720px) {
+  .calmRowVisible {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
