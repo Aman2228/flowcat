@@ -88,6 +88,8 @@ export default function HomePage() {
     () => ({
       setStatus: (id, status) => commit(blocks.map((b) => (b.id === id ? { ...b, status } : b))),
 
+      replaceBlocks: (nextBlocks) => commit(nextBlocks),
+
       saveBlock: (id, draftFields) =>
         commit(blocks.map((b) => (b.id === id ? { ...b, ...draftFields, status: draftFields.status || undefined } : b))),
 
