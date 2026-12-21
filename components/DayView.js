@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BLOCK_TYPES, PRIORITIES, DISRUPTION_REASONS } from "../lib/data";
 import { fmtTime, fmtDur, toMin, fromMin, diffDays, todayStr, addDays, shortDate } from "../lib/time";
 import { blockMinutes, dayHealthStats, energyMismatch, findOverlaps } from "../lib/planner";
@@ -9,7 +9,11 @@ import { CategorySelect, CatChip, Field, NumInput, catInfo } from "./ui";
 const STATUS_LABEL = { done: "Done", partial: "Partial", missed: "Missed" };
 const DUR_PRESETS = [15, 25, 40, 60, 90];
 
-// -- Natural-language Quick-Add parser -----------------------------------------
+// -- Natural-language & Voice parser -------------------------------------------
+// Understands typed or spoken phrases like:
+//   "at 3pm for 45 minutes QA percentages"
+//   "half an hour break"
+//   "16:30 1 hour DILR sets"
 function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   let text = raw.trim();
   if (!text) return null;
@@ -17,7 +21,14 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   let startMin = defaultStartMin;
   let durMin = defaultDur;
 
-  const timeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  // Handle spoken "half an hour" / "half hour"
+  if (/\bhalf\s+(an\s+)?hour\b/i.test(text)) {
+    durMin = 30;
+    text = text.replace(/\b(for\s+)?half\s+(an\s+)?hour\b/i, "").trim();
+  }
+
+  // Match time: "at 3pm", "3:30 pm", "16:30", "9am"
+  const timeMatch = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
   if (timeMatch && (timeMatch[2] !== undefined || timeMatch[3] !== undefined)) {
     let h = parseInt(timeMatch[1], 10);
     const m = timeMatch[2] ? parseInt(timeMatch[2], 10) : 0;
@@ -30,13 +41,17 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
     }
   }
 
-  const durMatch = text.match(/\b(\d+(?:\.\d+)?)\s*(h|hr|hrs|m|min|mins)\b/i);
+  // Match duration: "for 45 minutes", "45m", "1.5 hours", "2 hrs"
+  const durMatch = text.match(/\b(?:for\s+)?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/i);
   if (durMatch) {
     const val = parseFloat(durMatch[1]);
     const unit = durMatch[2].toLowerCase();
     durMin = Math.max(5, Math.round(unit.startsWith("h") ? val * 60 : val));
     text = text.replace(durMatch[0], "").trim();
   }
+
+  // Strip leading filler words from voice dictation
+  text = text.replace(/^(add|schedule|plan|do|study|for|at)\s+/i, "").trim();
 
   const lower = text.toLowerCase();
   let type = "session";
@@ -72,65 +87,100 @@ function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
   };
 }
 
-function QuickAddBar({ categories, defaultStartMin, defaultDur, bufferMins, onQuickAdd, onOpenFull, showAdd }) {
+function QuickAddBar({ categories, defaultStartMin, defaultDur, timeFmt, onQuickAdd, onOpenFull, showAdd }) {
   const [input, setInput] = useState("");
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const recRef = useRef(null);
+
+  const parsed = useMemo(
+    () => parseQuickInput(input, categories, defaultStartMin, defaultDur),
+    [input, categories, defaultStartMin, defaultDur]
+  );
 
   function submit(e) {
     e.preventDefault();
-    const block = parseQuickInput(input, categories, defaultStartMin, defaultDur);
-    if (!block) return;
-    onQuickAdd(block);
+    if (!parsed) return;
+    onQuickAdd(parsed);
     setInput("");
+    setVoiceError("");
   }
 
-  function addPreset(type, cat = null, mins = defaultDur) {
-    const start = fromMin(defaultStartMin);
-    const end = fromMin(Math.min(1439, defaultStartMin + mins));
-    onQuickAdd({
-      type,
-      title: cat ? cat.label : type === "buffer" ? "Buffer / flex time" : "Intentional rest",
-      category: cat ? cat.id : "",
-      start,
-      end,
-      detail: "",
-    });
+  function toggleVoice() {
+    if (typeof window === "undefined") return;
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceError("Voice input isn't supported in this browser (try Chrome or Edge).");
+      return;
+    }
+
+    if (listening && recRef.current) {
+      recRef.current.stop();
+      setListening(false);
+      return;
+    }
+
+    setVoiceError("");
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => setListening(true);
+    rec.onresult = (ev) => {
+      const transcript = Array.from(ev.results)
+        .map((r) => r[0].transcript)
+        .join(" ");
+      setInput(transcript);
+    };
+    rec.onerror = (ev) => {
+      setListening(false);
+      if (ev.error !== "no-speech") setVoiceError(`Mic error: ${ev.error}`);
+    };
+    rec.onend = () => setListening(false);
+
+    recRef.current = rec;
+    rec.start();
   }
+
+  const previewCat = parsed?.type === "session" ? catInfo(categories, parsed.category) : null;
 
   return (
     <div className="quickAddWrap">
       <form className="quickAdd" onSubmit={submit}>
         <input
           value={input}
-          placeholder="Type & Enter: “2pm 45m QA Percentages” or “30m DILR”"
+          placeholder={listening ? "Listening… speak time, duration & topic" : "Type or speak: “3pm 45m QA Percentages” + Enter"}
           onChange={(e) => setInput(e.target.value)}
         />
-        <button className="btn primary" type="submit" disabled={!input.trim()}>
+        <button
+          type="button"
+          className={`btn micBtn ${listening ? "listening" : ""}`}
+          onClick={toggleVoice}
+          title={listening ? "Stop listening" : "Speak to add a block"}
+          aria-label={listening ? "Stop voice input" : "Start voice input"}
+        >
+          {listening ? "● Stop" : "🎙️"}
+        </button>
+        <button className="btn primary" type="submit" disabled={!parsed}>
           Add
         </button>
-        <button type="button" className="btn" onClick={onOpenFull} title="Open full block form">
-          {showAdd ? "Close" : "Form"}
+        <button type="button" className="btn" onClick={onOpenFull} title="Open full form">
+          {showAdd ? "Close" : "+"}
         </button>
       </form>
 
-      <div className="presetRow" aria-label="One-tap add">
-        {categories.slice(0, 4).map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className="presetChip"
-            style={{ "--cat": c.color }}
-            onClick={() => addPreset("session", c, defaultDur)}
-          >
-            + {c.label.split(" ")[0]} {defaultDur}m
-          </button>
-        ))}
-        <button type="button" className="presetChip bufferChip" onClick={() => addPreset("buffer", null, bufferMins)}>
-          + Buffer {bufferMins}m
-        </button>
-        <button type="button" className="presetChip restChip" onClick={() => addPreset("break", null, 15)}>
-          + Rest 15m
-        </button>
-      </div>
+      {parsed && (
+        <div className="quickPreview">
+          <span>
+            → <strong>{fmtTime(parsed.start, timeFmt)}</strong>–{fmtTime(parsed.end, timeFmt)} (
+            {fmtDur(blockMinutes(parsed))})
+          </span>
+          {previewCat ? <CatChip cat={previewCat} /> : <span className="muted">· {parsed.type}</span>}
+          <span>· {parsed.title}</span>
+        </div>
+      )}
+      {voiceError && <p className="errorText small">{voiceError}</p>}
     </div>
   );
 }
@@ -210,7 +260,7 @@ function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, on
       </div>
 
       <div className="shiftRow">
-        <span className="muted small">Quick length:</span>
+        <span className="muted small">Length:</span>
         {DUR_PRESETS.map((m) => (
           <button key={m} type="button" className={`chipBtn ${currentDur === m ? "on" : ""}`} onClick={() => setDuration(m)}>
             {m}m
@@ -422,10 +472,10 @@ function BlockRow({
             </div>
           )}
           <div className="miniRow hoverReveal">
-            <button className="miniBtn" onClick={() => nudgeDuration(-10)} title="Shorten by 10m">
+            <button className="miniBtn" onClick={() => nudgeDuration(-10)} title="Shorten 10m">
               −10m
             </button>
-            <button className="miniBtn" onClick={() => nudgeDuration(10)} title="Extend by 10m">
+            <button className="miniBtn" onClick={() => nudgeDuration(10)} title="Extend 10m">
               +10m
             </button>
             <button className="miniBtn" onClick={() => onTimer(block)}>
@@ -439,7 +489,7 @@ function BlockRow({
             <button className="miniBtn" onClick={() => onEdit(block.id)}>
               Edit
             </button>
-            <button className="miniBtn" onClick={() => H.deleteBlock(block.id)} title="Delete block">
+            <button className="miniBtn" onClick={() => H.deleteBlock(block.id)} title="Delete">
               ×
             </button>
           </div>
@@ -496,7 +546,7 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, focusMode, onToggle
           <div className="muted">
             {current
               ? `${fmtTime(current.start, timeFmt)} to ${fmtTime(current.end, timeFmt)} · ${toMin(current.end) - nowMinutes} min left`
-              : "Free time. Unplug or tap a preset below."}
+              : "Free time. Unplug or add a block below."}
           </div>
         </div>
         <div className="btnRow" style={{ marginTop: 0 }}>
@@ -547,12 +597,12 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
             <div className="moreBody">
               <div className="moreGroup">
                 <strong>Running early or late?</strong>
-                <p className="muted">Move every block that starts at or after a time. Use a minus number to pull things earlier.</p>
+                <p className="muted">Move every block that starts at or after a time.</p>
                 <div className="inlineFields">
                   <Field label="From">
                     <input type="time" value={fromValue} onChange={(e) => setShiftFrom(e.target.value)} />
                   </Field>
-                  <Field label="By (minutes)">
+                  <Field label="By (min)">
                     <NumInput value={shiftBy} min={-600} max={600} onChange={setShiftBy} />
                   </Field>
                   <button className="btn" onClick={() => H.shiftFrom(toMin(fromValue), Number(shiftBy) || 0)}>
@@ -577,13 +627,12 @@ function PlanToolbar({ isToday, nowMinutes, dayStart, blocks, settings, H, canUn
                 <strong>Start over</strong>
                 <div className="btnRow">
                   <button className="btn" onClick={H.regenerate}>
-                    Rebuild from my template
+                    Rebuild from template
                   </button>
                   <button className="btn danger" onClick={H.clearDay}>
-                    Clear the whole day
+                    Clear day
                   </button>
                 </div>
-                <p className="muted">Rebuilding keeps anything you have already logged. You can undo either one.</p>
               </div>
             </div>
           </details>
@@ -664,7 +713,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
 
         {tasks.length === 0 ? (
           <p className="muted small" style={{ marginTop: 6 }}>
-            No extra tasks. The day follows your weekly pattern.
+            No extra tasks.
           </p>
         ) : (
           <ul className="plainList">
@@ -675,8 +724,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
                   <div>
                     <strong>{task.title}</strong>
                     <span className="muted">
-                      {catInfo(categories, task.category).label} · {task.priority} · {task.sessions} session(s)
-                      {placed ? " · in the plan" : draft ? " · auto-placed" : ""}
+                      {catInfo(categories, task.category).label} · {task.sessions}s{placed ? " · in plan" : ""}
                     </span>
                   </div>
                   <div className="miniRow">
@@ -686,7 +734,7 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
                       </button>
                     )}
                     <button className="miniBtn" onClick={() => H.deleteTask(task.id)}>
-                      Delete
+                      ×
                     </button>
                   </div>
                 </li>
@@ -810,7 +858,7 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
                       </button>
                     )}
                     <button className="miniBtn" onClick={() => H.deleteMilestone(m.id)}>
-                      Delete
+                      ×
                     </button>
                   </div>
                 </li>
@@ -960,7 +1008,6 @@ export default function DayView({
   const [editingId, setEditingId] = useState(null);
   const [feedbackId, setFeedbackId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [addInitial, setAddInitial] = useState(null);
   const [showEarlier, setShowEarlier] = useState(false);
 
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
@@ -971,7 +1018,6 @@ export default function DayView({
     setEditingId(null);
     setFeedbackId(null);
     setShowAdd(false);
-    setAddInitial(null);
     setShowEarlier(false);
   }, [date]);
 
@@ -994,16 +1040,6 @@ export default function DayView({
       label: block.title,
       color: cat?.color || null,
     });
-  }
-
-  function openGapInsert(startMin, endMin) {
-    setAddInitial({
-      start: fromMin(startMin),
-      end: fromMin(Math.min(endMin, startMin + (settings.sessionMins || 40))),
-    });
-    setShowAdd(true);
-    setEditingId(null);
-    setFeedbackId(null);
   }
 
   const lastEndMin = blocks.length ? toMin(blocks[blocks.length - 1].end) : toMin(settings.dayStart);
@@ -1049,11 +1085,10 @@ export default function DayView({
                 categories={categories}
                 defaultStartMin={lastEndMin}
                 defaultDur={settings.sessionMins || 40}
-                bufferMins={settings.bufferMins ?? 30}
+                timeFmt={settings.timeFormat}
                 onQuickAdd={H.addBlock}
                 showAdd={showAdd}
                 onOpenFull={() => {
-                  setAddInitial(null);
                   setShowAdd((v) => !v);
                   setEditingId(null);
                   setFeedbackId(null);
@@ -1074,21 +1109,15 @@ export default function DayView({
                 <BlockEditor
                   mode="add"
                   categories={categories}
-                  initial={
-                    addInitial || {
-                      start: fromMin(lastEndMin),
-                      end: fromMin(Math.min(1439, lastEndMin + (settings.sessionMins || 40))),
-                    }
-                  }
+                  initial={{
+                    start: fromMin(lastEndMin),
+                    end: fromMin(Math.min(1439, lastEndMin + (settings.sessionMins || 40))),
+                  }}
                   onSave={(draftBlock) => {
                     H.addBlock(draftBlock);
                     setShowAdd(false);
-                    setAddInitial(null);
                   }}
-                  onCancel={() => {
-                    setShowAdd(false);
-                    setAddInitial(null);
-                  }}
+                  onCancel={() => setShowAdd(false)}
                 />
               )}
 
@@ -1101,62 +1130,46 @@ export default function DayView({
               {visibleBlocks.length === 0 ? (
                 <p className="emptyPlan">
                   {earlierBlocks.length > 0
-                    ? "Everything scheduled for today is done. Rest up or tap a preset above."
-                    : "Nothing planned for this day. Tap a preset above, or use More → Rebuild from my template."}
+                    ? "Everything scheduled for today is done. Rest up or speak/type a block above."
+                    : "Nothing planned for this day. Type or speak above, or use More → Rebuild from template."}
                 </p>
               ) : (
                 <ol className="planTimeline">
-                  {visibleBlocks.map((block, idx) => {
+                  {visibleBlocks.map((block) => {
                     let timeState = "day";
                     if (isToday) {
                       if (nowMinutes >= toMin(block.end)) timeState = "past";
                       else if (nowMinutes >= toMin(block.start)) timeState = "current";
                       else timeState = "upcoming";
                     }
-                    const nextBlock = visibleBlocks[idx + 1];
-                    const gapMins = nextBlock ? toMin(nextBlock.start) - toMin(block.end) : 0;
-
                     return (
-                      <div key={block.id} className="tlGroup">
-                        <BlockRow
-                          block={block}
-                          categories={categories}
-                          settings={settings}
-                          timeFmt={settings.timeFormat}
-                          timeState={timeState}
-                          clash={clashes.has(block.id)}
-                          editing={editingId === block.id}
-                          giving={feedbackId === block.id}
-                          H={H}
-                          onEdit={(id) => {
-                            setEditingId(id);
-                            setFeedbackId(null);
-                            setShowAdd(false);
-                          }}
-                          onFeedback={(id) => {
-                            setFeedbackId(id);
-                            setEditingId(null);
-                            setShowAdd(false);
-                          }}
-                          onClose={() => {
-                            setEditingId(null);
-                            setFeedbackId(null);
-                          }}
-                          onTimer={startTimerFor}
-                        />
-                        {gapMins >= 10 && (
-                          <li className="tlGapRow">
-                            <button
-                              type="button"
-                              className="tlGapBtn"
-                              onClick={() => openGapInsert(toMin(block.end), toMin(nextBlock.start))}
-                            >
-                              + Fill {fmtDur(gapMins)} open gap ({fmtTime(block.end, settings.timeFormat)} –{" "}
-                              {fmtTime(nextBlock.start, settings.timeFormat)})
-                            </button>
-                          </li>
-                        )}
-                      </div>
+                      <BlockRow
+                        key={block.id}
+                        block={block}
+                        categories={categories}
+                        settings={settings}
+                        timeFmt={settings.timeFormat}
+                        timeState={timeState}
+                        clash={clashes.has(block.id)}
+                        editing={editingId === block.id}
+                        giving={feedbackId === block.id}
+                        H={H}
+                        onEdit={(id) => {
+                          setEditingId(id);
+                          setFeedbackId(null);
+                          setShowAdd(false);
+                        }}
+                        onFeedback={(id) => {
+                          setFeedbackId(id);
+                          setEditingId(null);
+                          setShowAdd(false);
+                        }}
+                        onClose={() => {
+                          setEditingId(null);
+                          setFeedbackId(null);
+                        }}
+                        onTimer={startTimerFor}
+                      />
                     );
                   })}
                 </ol>
