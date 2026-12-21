@@ -8,6 +8,103 @@ import { CategorySelect, CatChip, Field, NumInput, catInfo } from "./ui";
 
 const STATUS_LABEL = { done: "Done", partial: "Partial", missed: "Missed" };
 
+// -- Natural-language Quick-Add parser -----------------------------------------
+// Examples:
+//   "2pm 45m QA Percentages"   -> 14:00–14:45, session, QA, "QA Percentages"
+//   "16:30 30m break"          -> 16:30–17:00, break, "Break"
+//   "40m DILR 2 sets"          -> starts after last block, 40 min, DILR
+function parseQuickInput(raw, categories, defaultStartMin, defaultDur) {
+  let text = raw.trim();
+  if (!text) return null;
+
+  let startMin = defaultStartMin;
+  let durMin = defaultDur;
+
+  // Match time like 14:30, 9:00, 2pm, 2:30pm, 9am
+  const timeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  if (timeMatch && (timeMatch[2] !== undefined || timeMatch[3] !== undefined)) {
+    let h = parseInt(timeMatch[1], 10);
+    const m = timeMatch[2] ? parseInt(timeMatch[2], 10) : 0;
+    const ampm = timeMatch[3]?.toLowerCase();
+    if (ampm === "pm" && h < 12) h += 12;
+    if (ampm === "am" && h === 12) h = 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      startMin = h * 60 + m;
+      text = text.replace(timeMatch[0], "").trim();
+    }
+  }
+
+  // Match duration like 45m, 30min, 1h, 1.5h
+  const durMatch = text.match(/\b(\d+(?:\.\d+)?)\s*(h|hr|hrs|m|min|mins)\b/i);
+  if (durMatch) {
+    const val = parseFloat(durMatch[1]);
+    const unit = durMatch[2].toLowerCase();
+    durMin = Math.max(5, Math.round(unit.startsWith("h") ? val * 60 : val));
+    text = text.replace(durMatch[0], "").trim();
+  }
+
+  const lower = text.toLowerCase();
+  let type = "session";
+  if (/\b(break|rest|unplug|nap|walk|tea)\b/.test(lower)) type = "break";
+  else if (/\b(buffer|flex)\b/.test(lower)) type = "buffer";
+  else if (/\b(breakfast|lunch|dinner|meal)\b/.test(lower)) type = "meal";
+
+  let category = "";
+  if (type === "session") {
+    const matched = categories.find(
+      (c) => lower.includes(c.id.toLowerCase()) || lower.includes(c.label.toLowerCase().split(" ")[0])
+    );
+    category = matched ? matched.id : categories[0]?.id || "";
+  }
+
+  const title =
+    text ||
+    (type === "break"
+      ? "Intentional rest"
+      : type === "buffer"
+      ? "Buffer / flex time"
+      : type === "meal"
+      ? "Meal"
+      : categories.find((c) => c.id === category)?.label || "Study session");
+
+  return {
+    type,
+    title: title.charAt(0).toUpperCase() + title.slice(1),
+    category,
+    start: fromMin(startMin),
+    end: fromMin(Math.min(1439, startMin + durMin)),
+    detail: "",
+  };
+}
+
+function QuickAddBar({ categories, defaultStartMin, defaultDur, onQuickAdd, onOpenFull, showAdd }) {
+  const [input, setInput] = useState("");
+
+  function submit(e) {
+    e.preventDefault();
+    const block = parseQuickInput(input, categories, defaultStartMin, defaultDur);
+    if (!block) return;
+    onQuickAdd(block);
+    setInput("");
+  }
+
+  return (
+    <form className="quickAdd" onSubmit={submit}>
+      <input
+        value={input}
+        placeholder="Quick add: e.g. “2pm 45m QA Percentages” or “30m DILR sets” + Enter"
+        onChange={(e) => setInput(e.target.value)}
+      />
+      <button className="btn primary" type="submit" disabled={!input.trim()}>
+        Add
+      </button>
+      <button type="button" className="btn" onClick={onOpenFull} title="Open full block form">
+        {showAdd ? "Close" : "Form"}
+      </button>
+    </form>
+  );
+}
+
 function BlockEditor({ initial, categories, mode, onSave, onCancel, onDelete, onDuplicate, onShift }) {
   const [d, setD] = useState({
     type: "session",
@@ -208,6 +305,23 @@ function BlockRow({
   const fb = block.feedback;
   const mismatch = energyMismatch(block, categories, settings);
 
+  // Render short breaks (<=10m) as a quiet slim divider unless being edited
+  if (block.type === "break" && mins <= 10 && !editing) {
+    return (
+      <li className={`block break slim ${timeState}`}>
+        <span className="slimText">
+          {fmtTime(block.start, timeFmt)} · {block.title} ({mins} min)
+        </span>
+        <button className="miniBtn" onClick={() => onEdit(block.id)}>
+          Edit
+        </button>
+      </li>
+    );
+  }
+
+  // Only show detail if it's custom (not the repetitive default category hint)
+  const customDetail = block.detail && block.detail !== cat?.hint ? block.detail : "";
+
   return (
     <li
       className={`block ${block.type} ${timeState} ${block.status || ""} ${clash ? "clash" : ""}`}
@@ -236,7 +350,7 @@ function BlockRow({
             </span>
           )}
         </div>
-        {block.detail && <p className="blockDetail">{block.detail}</p>}
+        {customDetail && <p className="blockDetail">{customDetail}</p>}
         {fb && (fb.output || fb.nextStep || Number(fb.attempted) > 0) && (
           <p className="blockFeedback">
             {fb.output}
@@ -261,7 +375,7 @@ function BlockRow({
             ))}
           </div>
         )}
-        <div className="miniRow">
+        <div className="miniRow hoverReveal">
           <button className="miniBtn" onClick={() => onTimer(block)}>
             Timer
           </button>
@@ -312,47 +426,39 @@ function BlockRow({
   );
 }
 
-function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer, onQuickShift }) {
+function NowStrip({ blocks, nowMinutes, timeFmt, categories, focusMode, onToggleFocus, onTimer, onQuickShift }) {
   const current = blocks.find((b) => toMin(b.start) <= nowMinutes && nowMinutes < toMin(b.end));
   const next = blocks.find((b) => toMin(b.start) > nowMinutes);
   const cat = current && current.type === "session" ? catInfo(categories, current.category) : null;
 
   return (
     <section className="nowStrip" style={cat ? { "--cat": cat.color } : undefined}>
-      {current ? (
-        <div className="nowMain">
-          <div>
-            <div className="nowLabel">Right now</div>
-            <div className="nowTitle">{current.title}</div>
-            <div className="muted">
-              {fmtTime(current.start, timeFmt)} to {fmtTime(current.end, timeFmt)}
-              {" · "}
-              {toMin(current.end) - nowMinutes} min left
-            </div>
-          </div>
-          <div className="btnRow" style={{ marginTop: 0 }}>
-            <button className="btn" onClick={() => onQuickShift(15)} title="Shift upcoming blocks by +15 min">
-              +15m shift
-            </button>
-            <button className="btn primary" onClick={() => onTimer(current)}>
-              Start timer
-            </button>
+      <div className="nowMain">
+        <div>
+          <div className="nowLabel">Right now</div>
+          <div className="nowTitle">{current ? current.title : "Nothing scheduled"}</div>
+          <div className="muted">
+            {current
+              ? `${fmtTime(current.start, timeFmt)} to ${fmtTime(current.end, timeFmt)} · ${toMin(current.end) - nowMinutes} min left`
+              : "Free time. Recharge or quick-add a block below."}
           </div>
         </div>
-      ) : (
-        <div className="nowMain">
-          <div>
-            <div className="nowLabel">Right now</div>
-            <div className="nowTitle">Nothing scheduled</div>
-            <div className="muted">Free time. Recharge or add a block below if you want to use it.</div>
-          </div>
-          {next && (
+        <div className="btnRow" style={{ marginTop: 0 }}>
+          <button className="btn" onClick={onToggleFocus}>
+            {focusMode ? "Exit focus" : "Focus mode"}
+          </button>
+          {(current || next) && (
             <button className="btn" onClick={() => onQuickShift(15)} title="Shift upcoming blocks by +15 min">
               +15m shift
             </button>
           )}
+          {current && (
+            <button className="btn primary" onClick={() => onTimer(current)}>
+              Start timer
+            </button>
+          )}
         </div>
-      )}
+      </div>
       {next && (
         <div className="nowNext">
           Next: {fmtTime(next.start, timeFmt)} · {next.title}
@@ -362,76 +468,82 @@ function NowStrip({ blocks, nowMinutes, timeFmt, categories, onTimer, onQuickShi
   );
 }
 
-function PlanToolbar({ draft, isToday, nowMinutes, dayStart, H, canUndo, onAdd, showAdd }) {
+function PlanToolbar({ draft, isToday, nowMinutes, dayStart, blocks, settings, H, canUndo }) {
   const [shiftFrom, setShiftFrom] = useState("");
   const [shiftBy, setShiftBy] = useState(15);
   const [copyTo, setCopyTo] = useState("");
 
   const fromValue = shiftFrom || (isToday ? fromMin(nowMinutes) : dayStart);
+  const health = useMemo(() => dayHealthStats(blocks, settings), [blocks, settings]);
 
   return (
     <div className="toolbar">
-      <div className="btnRow">
-        <button className="btn primary" onClick={onAdd}>
-          {showAdd ? "Close" : "Add a block"}
-        </button>
-        <button className="btn" onClick={H.lightDay} title="Trim remaining unlogged sessions to just the next 3">
-          Light day (3 left)
-        </button>
-        <button className="btn" onClick={H.undo} disabled={!canUndo}>
-          Undo
-        </button>
-        <details className="moreMenu">
-          <summary className="btn">Shift, copy, reset</summary>
-          <div className="moreBody">
-            <div className="moreGroup">
-              <strong>Running early or late?</strong>
-              <p className="muted">Move every block that starts at or after a time. Use a minus number to pull things earlier.</p>
-              <div className="inlineFields">
-                <Field label="From">
-                  <input type="time" value={fromValue} onChange={(e) => setShiftFrom(e.target.value)} />
-                </Field>
-                <Field label="By (minutes)">
-                  <NumInput value={shiftBy} min={-600} max={600} onChange={setShiftBy} />
-                </Field>
-                <button className="btn" onClick={() => H.shiftFrom(toMin(fromValue), Number(shiftBy) || 0)}>
-                  Shift
-                </button>
+      <div className="toolbarRow">
+        <div className="btnRow" style={{ marginTop: 0 }}>
+          <button className="btn" onClick={H.lightDay} title="Trim remaining unlogged sessions to just the next 3">
+            Light day (3 left)
+          </button>
+          <button className="btn" onClick={H.undo} disabled={!canUndo}>
+            Undo
+          </button>
+          <details className="moreMenu">
+            <summary className="btn">More</summary>
+            <div className="moreBody">
+              <div className="moreGroup">
+                <strong>Running early or late?</strong>
+                <p className="muted">Move every block that starts at or after a time. Use a minus number to pull things earlier.</p>
+                <div className="inlineFields">
+                  <Field label="From">
+                    <input type="time" value={fromValue} onChange={(e) => setShiftFrom(e.target.value)} />
+                  </Field>
+                  <Field label="By (minutes)">
+                    <NumInput value={shiftBy} min={-600} max={600} onChange={setShiftBy} />
+                  </Field>
+                  <button className="btn" onClick={() => H.shiftFrom(toMin(fromValue), Number(shiftBy) || 0)}>
+                    Shift
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="moreGroup">
-              <strong>Copy this day's plan</strong>
-              <div className="inlineFields">
-                <Field label="To date">
-                  <input type="date" value={copyTo} onChange={(e) => setCopyTo(e.target.value)} />
-                </Field>
-                <button className="btn" disabled={!copyTo} onClick={() => H.copyTo(copyTo)}>
-                  Copy
-                </button>
+              <div className="moreGroup">
+                <strong>Copy this day's plan</strong>
+                <div className="inlineFields">
+                  <Field label="To date">
+                    <input type="date" value={copyTo} onChange={(e) => setCopyTo(e.target.value)} />
+                  </Field>
+                  <button className="btn" disabled={!copyTo} onClick={() => H.copyTo(copyTo)}>
+                    Copy
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="moreGroup">
-              <strong>Start over</strong>
-              <div className="btnRow">
-                <button className="btn" onClick={H.regenerate}>
-                  Rebuild from my template
-                </button>
-                <button className="btn danger" onClick={H.clearDay}>
-                  Clear the whole day
-                </button>
+              <div className="moreGroup">
+                <strong>Start over</strong>
+                <div className="btnRow">
+                  <button className="btn" onClick={H.regenerate}>
+                    Rebuild from my template
+                  </button>
+                  <button className="btn danger" onClick={H.clearDay}>
+                    Clear the whole day
+                  </button>
+                </div>
+                <p className="muted">Rebuilding keeps anything you have already logged. You can undo either one.</p>
               </div>
-              <p className="muted">Rebuilding keeps anything you have already logged. You can undo either one.</p>
             </div>
-          </div>
-        </details>
+          </details>
+        </div>
+
+        <div className={`healthInline ${health.status}`}>
+          <span>
+            <strong>{health.breathingPct}% flex</strong> · {fmtDur(health.restMins)} rest
+          </span>
+          {health.breathingPct < 20 && (
+            <button className="miniBtn" onClick={H.addQuickBuffer}>
+              + {settings.bufferMins || 30}m buffer
+            </button>
+          )}
+        </div>
       </div>
-      <p className="muted small">
-        {draft
-          ? "Auto-planned from your template. Change anything and this day becomes yours."
-          : "This day is saved as you edited it."}
-      </p>
     </div>
   );
 }
@@ -448,84 +560,86 @@ function TaskPanel({ date, tasks, blocks, draft, categories, H }) {
   }
 
   return (
-    <section className="panel">
-      <div className="panelHead">
-        <h2>Tasks for this day</h2>
+    <details className="panel sideAccordion" open={tasks.length > 0}>
+      <summary className="accordionHead">
+        <h2>Tasks for this day {tasks.length > 0 ? `(${tasks.length})` : ""}</h2>
+      </summary>
+      <div className="accordionBody">
         <button className="linkBtn" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close" : "Add task"}
+          {open ? "Close" : "+ Add task"}
         </button>
-      </div>
 
-      {open && (
-        <div className="editor">
-          <div className="formGrid">
-            <Field label="Section">
-              <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
-            </Field>
-            <Field label="Task">
-              <input
-                value={form.title}
-                placeholder="e.g. Percentages: 30 timed questions"
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-              />
-            </Field>
-            <Field label="Priority">
-              <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
-                {PRIORITIES.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Sessions needed">
-              <NumInput value={form.sessions} min={1} max={12} onChange={(v) => setForm({ ...form, sessions: v })} />
-            </Field>
+        {open && (
+          <div className="editor">
+            <div className="formGrid">
+              <Field label="Section">
+                <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
+              </Field>
+              <Field label="Task">
+                <input
+                  value={form.title}
+                  placeholder="e.g. Percentages: 30 timed questions"
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                />
+              </Field>
+              <Field label="Priority">
+                <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
+                  {PRIORITIES.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Sessions needed">
+                <NumInput value={form.sessions} min={1} max={12} onChange={(v) => setForm({ ...form, sessions: v })} />
+              </Field>
+            </div>
+            <div className="btnRow">
+              <button className="btn primary" onClick={save}>
+                Save task
+              </button>
+              <button className="btn" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            </div>
           </div>
-          <div className="btnRow">
-            <button className="btn primary" onClick={save}>
-              Save task
-            </button>
-            <button className="btn" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
+        )}
 
-      {tasks.length === 0 ? (
-        <p className="muted">
-          No tasks yet. The day follows your weekly pattern. Add a task and it takes the place of a matching session.
-        </p>
-      ) : (
-        <ul className="plainList">
-          {tasks.map((task) => {
-            const placed = blocks.some((b) => b.taskId === task.id);
-            return (
-              <li key={task.id} className="listItem">
-                <div>
-                  <strong>{task.title}</strong>
-                  <span className="muted">
-                    {catInfo(categories, task.category).label} · {task.priority} · {task.sessions} session(s)
-                    {placed ? " · in the plan" : draft ? " · will be auto-placed" : ""}
-                  </span>
-                </div>
-                <div className="miniRow">
-                  {!placed && !draft && (
-                    <button className="miniBtn" onClick={() => H.placeTask(task)}>
-                      Put in plan
+        {tasks.length === 0 ? (
+          <p className="muted small" style={{ marginTop: 6 }}>
+            No extra tasks. The day follows your weekly pattern.
+          </p>
+        ) : (
+          <ul className="plainList">
+            {tasks.map((task) => {
+              const placed = blocks.some((b) => b.taskId === task.id);
+              return (
+                <li key={task.id} className="listItem">
+                  <div>
+                    <strong>{task.title}</strong>
+                    <span className="muted">
+                      {catInfo(categories, task.category).label} · {task.priority} · {task.sessions} session(s)
+                      {placed ? " · in the plan" : draft ? " · auto-placed" : ""}
+                    </span>
+                  </div>
+                  <div className="miniRow">
+                    {!placed && !draft && (
+                      <button className="miniBtn" onClick={() => H.placeTask(task)}>
+                        Put in plan
+                      </button>
+                    )}
+                    <button className="miniBtn" onClick={() => H.deleteTask(task.id)}>
+                      Delete
                     </button>
-                  )}
-                  <button className="miniBtn" onClick={() => H.deleteTask(task.id)}>
-                    Delete
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -550,111 +664,110 @@ function GoalsPanel({ milestones, blocks, draft, categories, H }) {
   const sorted = useMemo(() => [...milestones].sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1)), [milestones]);
 
   return (
-    <section className="panel">
-      <div className="panelHead">
-        <h2>Goals and deadlines</h2>
+    <details className="panel sideAccordion">
+      <summary className="accordionHead">
+        <h2>Goals & deadlines {sorted.length > 0 ? `(${sorted.length})` : ""}</h2>
+      </summary>
+      <div className="accordionBody">
         <button className="linkBtn" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close" : "Add goal"}
+          {open ? "Close" : "+ Add goal"}
         </button>
-      </div>
 
-      {open && (
-        <div className="editor">
-          <div className="formGrid">
-            <Field label="Section">
-              <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
-            </Field>
-            <Field label="Goal">
-              <input
-                value={form.title}
-                placeholder="e.g. Finish Arithmetic revision"
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-              />
-            </Field>
-            <Field label="Due date">
-              <input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
-            </Field>
-            <Field label="Sessions needed">
-              <NumInput value={form.sessions} min={1} max={60} onChange={(v) => setForm({ ...form, sessions: v })} />
-            </Field>
-            <Field label="Priority">
-              <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
-                {PRIORITIES.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Notes" className="wide">
-              <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
-            </Field>
+        {open && (
+          <div className="editor">
+            <div className="formGrid">
+              <Field label="Section">
+                <CategorySelect categories={categories} value={form.category} onChange={(v) => setForm({ ...form, category: v })} />
+              </Field>
+              <Field label="Goal">
+                <input
+                  value={form.title}
+                  placeholder="e.g. Finish Arithmetic revision"
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                />
+              </Field>
+              <Field label="Due date">
+                <input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
+              </Field>
+              <Field label="Sessions needed">
+                <NumInput value={form.sessions} min={1} max={60} onChange={(v) => setForm({ ...form, sessions: v })} />
+              </Field>
+              <Field label="Priority">
+                <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
+                  {PRIORITIES.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Notes" className="wide">
+                <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+              </Field>
+            </div>
+            <div className="btnRow">
+              <button className="btn primary" onClick={save}>
+                Save goal
+              </button>
+              <button className="btn" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            </div>
           </div>
-          <p className="muted small">
-            In the last 7 days before the due date, sessions are spread over the days left and placed in the plan
-            automatically.
+        )}
+
+        {sorted.length === 0 ? (
+          <p className="muted small" style={{ marginTop: 6 }}>
+            Add mock dates or chapter deadlines here.
           </p>
-          <div className="btnRow">
-            <button className="btn primary" onClick={save}>
-              Save goal
-            </button>
-            <button className="btn" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {sorted.length === 0 ? (
-        <p className="muted">Nothing yet. Add mock dates, chapter deadlines, or anything with a due date.</p>
-      ) : (
-        <ul className="plainList">
-          {sorted.map((m) => {
-            const left = diffDays(todayStr(), m.dueDate);
-            const tone = left < 0 ? "late" : left <= 3 ? "soon" : "";
-            const placed = blocks.some((b) => b.taskId === `ms-${m.id}`);
-            return (
-              <li key={m.id} className="listItem">
-                <div>
-                  <strong>{m.title}</strong>
-                  <span className="muted">
-                    {catInfo(categories, m.category).label} · {m.sessions} session(s) · due {shortDate(m.dueDate)}{" "}
-                    <span className={`dueTag ${tone}`}>
-                      {left < 0 ? "overdue" : left === 0 ? "today" : left === 1 ? "tomorrow" : `in ${left} days`}
+        ) : (
+          <ul className="plainList">
+            {sorted.map((m) => {
+              const left = diffDays(todayStr(), m.dueDate);
+              const tone = left < 0 ? "late" : left <= 3 ? "soon" : "";
+              const placed = blocks.some((b) => b.taskId === `ms-${m.id}`);
+              return (
+                <li key={m.id} className="listItem">
+                  <div>
+                    <strong>{m.title}</strong>
+                    <span className="muted">
+                      {catInfo(categories, m.category).label} · due {shortDate(m.dueDate)}{" "}
+                      <span className={`dueTag ${tone}`}>
+                        {left < 0 ? "overdue" : left === 0 ? "today" : left === 1 ? "tomorrow" : `in ${left} days`}
+                      </span>
                     </span>
-                  </span>
-                </div>
-                <div className="miniRow">
-                  {!placed && !draft && (
-                    <button
-                      className="miniBtn"
-                      onClick={() =>
-                        H.placeTask({
-                          id: `ms-${m.id}`,
-                          category: m.category,
-                          title: `Goal: ${m.title}`,
-                          detail: `Due ${m.dueDate}.${m.notes ? " " + m.notes : ""}`,
-                        })
-                      }
-                    >
-                      Put in plan
+                  </div>
+                  <div className="miniRow">
+                    {!placed && !draft && (
+                      <button
+                        className="miniBtn"
+                        onClick={() =>
+                          H.placeTask({
+                            id: `ms-${m.id}`,
+                            category: m.category,
+                            title: `Goal: ${m.title}`,
+                            detail: `Due ${m.dueDate}.${m.notes ? " " + m.notes : ""}`,
+                          })
+                        }
+                      >
+                        Put in plan
+                      </button>
+                    )}
+                    <button className="miniBtn" onClick={() => H.deleteMilestone(m.id)}>
+                      Delete
                     </button>
-                  )}
-                  <button className="miniBtn" onClick={() => H.deleteMilestone(m.id)}>
-                    Delete
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </details>
   );
 }
 
 function DisruptionPanel({ categories, H }) {
-  const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
     title: "",
     minutes: 60,
@@ -668,31 +781,24 @@ function DisruptionPanel({ categories, H }) {
     if (!form.title.trim()) return;
     H.addDisruption({ ...form, title: form.title.trim() });
     setForm({ ...form, title: "", note: "" });
-    setOpen(false);
   }
 
   return (
-    <section className="panel">
-      <div className="panelHead">
+    <details className="panel sideAccordion">
+      <summary className="accordionHead">
         <h2>Something came up?</h2>
-        <button className="linkBtn" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close" : "Log it"}
-        </button>
-      </div>
-      {!open && (
-        <p className="muted">Life happens. Log it and protect tomorrow’s schedule instead of piling up study debt.</p>
-      )}
-      {open && (
-        <div className="editor">
+      </summary>
+      <div className="accordionBody">
+        <div className="editor" style={{ marginTop: 8 }}>
           <div className="formGrid">
             <Field label="What happened?" className="wide">
               <input
                 value={form.title}
-                placeholder="e.g. Relatives visited in the afternoon"
+                placeholder="e.g. Relatives visited"
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
               />
             </Field>
-            <Field label="Time lost (minutes)">
+            <Field label="Time lost (min)">
               <NumInput value={form.minutes} min={0} max={1440} onChange={(v) => setForm({ ...form, minutes: v })} />
             </Field>
             <Field label="Reason">
@@ -703,37 +809,26 @@ function DisruptionPanel({ categories, H }) {
                 ))}
               </datalist>
             </Field>
-            <Field label="Which section lost out?">
+            <Field label="Section">
               <CategorySelect categories={categories} value={form.affected} onChange={(v) => setForm({ ...form, affected: v })} />
             </Field>
             <Field label="What now?">
               <select value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
                 <option value="drop">Let it go (protect tomorrow)</option>
                 <option value="recover">Add 1 make-up session tomorrow</option>
-                <option value="reduce">Reduce (do a lighter version)</option>
-                <option value="replace">Replace with something else</option>
+                <option value="reduce">Reduce (lighter version)</option>
+                <option value="replace">Replace</option>
               </select>
             </Field>
-            <Field label="Note" className="wide">
-              <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
-            </Field>
           </div>
-          {form.action === "recover" && (
-            <p className="muted small">
-              Adds 1 make-up session to tomorrow (capped at 1 so one bad afternoon never snowballs).
-            </p>
-          )}
           <div className="btnRow">
             <button className="btn primary" onClick={save}>
               Save
             </button>
-            <button className="btn" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
           </div>
         </div>
-      )}
-    </section>
+      </div>
+    </details>
   );
 }
 
@@ -756,9 +851,6 @@ function OutcomesPanel({ outcomes, H }) {
           {outcomes.filter((o) => o.done).length}/{outcomes.length} done
         </span>
       </div>
-      <p className="muted small">
-        Pick the 1–3 things that actually move the needle today. Give these your peak hours first.
-      </p>
 
       {outcomes.length > 0 && (
         <ul className="outcomeList">
@@ -780,7 +872,7 @@ function OutcomesPanel({ outcomes, H }) {
         <form className="outcomeForm" onSubmit={submit}>
           <input
             value={text}
-            placeholder={`Outcome ${outcomes.length + 1} of 3 (e.g. Master 2 DILR sets without hints)`}
+            placeholder={`Outcome ${outcomes.length + 1} of 3 (what moves the needle today?)`}
             onChange={(e) => setText(e.target.value)}
           />
           <button className="btn primary" type="submit" disabled={!text.trim()}>
@@ -792,32 +884,6 @@ function OutcomesPanel({ outcomes, H }) {
   );
 }
 
-function DayHealthBar({ blocks, settings, onAddBuffer }) {
-  const health = useMemo(() => dayHealthStats(blocks, settings), [blocks, settings]);
-
-  return (
-    <div className={`healthBar ${health.status}`}>
-      <div className="healthItem">
-        <strong>{health.breathingPct}% breathing room</strong>
-        <span>
-          {health.status === "tight"
-            ? "Schedule is tight (aim for 20–30% buffer/unscheduled)"
-            : `${fmtDur(health.breathingMins)} flex + open time`}
-        </span>
-      </div>
-      <div className="healthItem">
-        <strong>{fmtDur(health.restMins)} intentional rest</strong>
-        <span>Scheduled recharge</span>
-      </div>
-      {health.breathingPct < 20 && (
-        <button className="btn" onClick={onAddBuffer}>
-          + {settings.bufferMins || 30}m buffer
-        </button>
-      )}
-    </div>
-  );
-}
-
 export default function DayView({
   date,
   state,
@@ -825,6 +891,8 @@ export default function DayView({
   draft,
   isToday,
   now,
+  focusMode,
+  onToggleFocus,
   H,
   canUndo,
   timerApi,
@@ -836,6 +904,7 @@ export default function DayView({
   const [editingId, setEditingId] = useState(null);
   const [feedbackId, setFeedbackId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
 
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const clashes = useMemo(() => findOverlaps(blocks), [blocks]);
@@ -845,6 +914,7 @@ export default function DayView({
     setEditingId(null);
     setFeedbackId(null);
     setShowAdd(false);
+    setShowEarlier(false);
   }, [date]);
 
   useEffect(() => {
@@ -868,7 +938,22 @@ export default function DayView({
     });
   }
 
-  const lastEnd = blocks.length ? blocks[blocks.length - 1].end : settings.dayStart;
+  const lastEndMin = blocks.length ? toMin(blocks[blocks.length - 1].end) : toMin(settings.dayStart);
+
+  // Split past/done blocks on Today so the timeline stays focused on what's next
+  const { earlierBlocks, activeBlocks } = useMemo(() => {
+    if (!isToday) return { earlierBlocks: [], activeBlocks: blocks };
+    const earlier = [];
+    const active = [];
+    blocks.forEach((b) => {
+      const isPast = nowMinutes >= toMin(b.end);
+      if (isPast || b.status === "done") earlier.push(b);
+      else active.push(b);
+    });
+    return { earlierBlocks: earlier, activeBlocks: active };
+  }, [blocks, isToday, nowMinutes]);
+
+  const visibleBlocks = showEarlier ? blocks : activeBlocks;
 
   return (
     <div className="dayLayout">
@@ -878,6 +963,8 @@ export default function DayView({
           nowMinutes={nowMinutes}
           timeFmt={settings.timeFormat}
           categories={categories}
+          focusMode={focusMode}
+          onToggleFocus={onToggleFocus}
           onTimer={startTimerFor}
           onQuickShift={(delta) => H.shiftFrom(nowMinutes, delta)}
         />
@@ -885,94 +972,116 @@ export default function DayView({
 
       <OutcomesPanel outcomes={state.outcomes?.[date] || []} H={H} />
 
-      <div className="dayGrid">
-        <div className="dayMain">
-          <section className="panel planPanel">
-            <PlanToolbar
-              draft={draft}
-              isToday={isToday}
-              nowMinutes={nowMinutes}
-              dayStart={settings.dayStart}
-              H={H}
-              canUndo={canUndo}
-              showAdd={showAdd}
-              onAdd={() => {
-                setShowAdd((v) => !v);
-                setEditingId(null);
-                setFeedbackId(null);
-              }}
-            />
-
-            <DayHealthBar blocks={blocks} settings={settings} onAddBuffer={H.addQuickBuffer} />
-
-            {showAdd && (
-              <BlockEditor
-                mode="add"
+      {focusMode ? (
+        <div className="focusStack">{children}</div>
+      ) : (
+        <div className="dayGrid">
+          <div className="dayMain">
+            <section className="panel planPanel">
+              <QuickAddBar
                 categories={categories}
-                initial={{ start: lastEnd, end: fromMin(Math.min(1439, toMin(lastEnd) + settings.sessionMins)) }}
-                onSave={(draftBlock) => {
-                  H.addBlock(draftBlock);
-                  setShowAdd(false);
+                defaultStartMin={lastEndMin}
+                defaultDur={settings.sessionMins || 40}
+                onQuickAdd={H.addBlock}
+                showAdd={showAdd}
+                onOpenFull={() => {
+                  setShowAdd((v) => !v);
+                  setEditingId(null);
+                  setFeedbackId(null);
                 }}
-                onCancel={() => setShowAdd(false)}
               />
-            )}
 
-            {blocks.length === 0 ? (
-              <p className="emptyPlan">
-                Nothing planned for this day. Use “Add a block”, or “Shift, copy, reset” to rebuild it from your template.
-              </p>
-            ) : (
-              <ol className="planList">
-                {blocks.map((block) => {
-                  let timeState = "day";
-                  if (isToday) {
-                    if (nowMinutes >= toMin(block.end)) timeState = "past";
-                    else if (nowMinutes >= toMin(block.start)) timeState = "current";
-                    else timeState = "upcoming";
-                  }
-                  return (
-                    <BlockRow
-                      key={block.id}
-                      block={block}
-                      categories={categories}
-                      settings={settings}
-                      timeFmt={settings.timeFormat}
-                      timeState={timeState}
-                      clash={clashes.has(block.id)}
-                      editing={editingId === block.id}
-                      giving={feedbackId === block.id}
-                      H={H}
-                      onEdit={(id) => {
-                        setEditingId(id);
-                        setFeedbackId(null);
-                        setShowAdd(false);
-                      }}
-                      onFeedback={(id) => {
-                        setFeedbackId(id);
-                        setEditingId(null);
-                        setShowAdd(false);
-                      }}
-                      onClose={() => {
-                        setEditingId(null);
-                        setFeedbackId(null);
-                      }}
-                      onTimer={startTimerFor}
-                    />
-                  );
-                })}
-              </ol>
-            )}
-          </section>
+              <PlanToolbar
+                draft={draft}
+                isToday={isToday}
+                nowMinutes={nowMinutes}
+                dayStart={settings.dayStart}
+                blocks={blocks}
+                settings={settings}
+                H={H}
+                canUndo={canUndo}
+              />
+
+              {showAdd && (
+                <BlockEditor
+                  mode="add"
+                  categories={categories}
+                  initial={{
+                    start: fromMin(lastEndMin),
+                    end: fromMin(Math.min(1439, lastEndMin + (settings.sessionMins || 40))),
+                  }}
+                  onSave={(draftBlock) => {
+                    H.addBlock(draftBlock);
+                    setShowAdd(false);
+                  }}
+                  onCancel={() => setShowAdd(false)}
+                />
+              )}
+
+              {earlierBlocks.length > 0 && (
+                <button className="earlierToggle" onClick={() => setShowEarlier((v) => !v)}>
+                  {showEarlier ? `Hide earlier (${earlierBlocks.length})` : `Show earlier & done (${earlierBlocks.length})`}
+                </button>
+              )}
+
+              {visibleBlocks.length === 0 ? (
+                <p className="emptyPlan">
+                  {earlierBlocks.length > 0
+                    ? "Everything scheduled for today is done. Rest up or quick-add a block above."
+                    : "Nothing planned for this day. Type in Quick add above, or use More → Rebuild from my template."}
+                </p>
+              ) : (
+                <ol className="planList">
+                  {visibleBlocks.map((block) => {
+                    let timeState = "day";
+                    if (isToday) {
+                      if (nowMinutes >= toMin(block.end)) timeState = "past";
+                      else if (nowMinutes >= toMin(block.start)) timeState = "current";
+                      else timeState = "upcoming";
+                    }
+                    return (
+                      <BlockRow
+                        key={block.id}
+                        block={block}
+                        categories={categories}
+                        settings={settings}
+                        timeFmt={settings.timeFormat}
+                        timeState={timeState}
+                        clash={clashes.has(block.id)}
+                        editing={editingId === block.id}
+                        giving={feedbackId === block.id}
+                        H={H}
+                        onEdit={(id) => {
+                          setEditingId(id);
+                          setFeedbackId(null);
+                          setShowAdd(false);
+                        }}
+                        onFeedback={(id) => {
+                          setFeedbackId(id);
+                          setEditingId(null);
+                          setShowAdd(false);
+                        }}
+                        onClose={() => {
+                          setEditingId(null);
+                          setFeedbackId(null);
+                        }}
+                        onTimer={startTimerFor}
+                      />
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+          </div>
+
+          <aside className="daySide">
+            {children}
+            <TaskPanel date={date} tasks={dayTasks} blocks={blocks} draft={draft} categories={categories} H={H} />
+            <GoalsPanel milestones={state.milestones} blocks={blocks} draft={draft} categories={categories} H={H} />
+            <DisruptionPanel categories={categories} H={H} />
+          </aside>
         </div>
-
-        <aside className="daySide">
-          {children}
-          <TaskPanel date={date} tasks={dayTasks} blocks={blocks} draft={draft} categories={categories} H={H} />
-          <GoalsPanel milestones={state.milestones} blocks={blocks} draft={draft} categories={categories} H={H} />
-          <DisruptionPanel categories={categories} H={H} />
-        </aside>
-      </div>
+      )}
     </div>
   );
 }
